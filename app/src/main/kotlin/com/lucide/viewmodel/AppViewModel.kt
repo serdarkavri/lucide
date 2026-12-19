@@ -100,6 +100,9 @@ class AppViewModel(private val application: Application) : ViewModel() {
     @Volatile
     private var closed: Boolean = false
 
+    @Volatile
+    private var currentAccountScope: String? = null
+
     /** Rust tarafindaki hex msg_id -> yerel UUID mesaj id eslemesi (ACK icin). */
     private val remoteMsgIds = java.util.concurrent.ConcurrentHashMap<String, String>()
     /** Yerel UUID mesaj id -> Rust hex msg_id eslemesi (reply_to icin). */
@@ -200,11 +203,14 @@ class AppViewModel(private val application: Application) : ViewModel() {
         }
 
         if (result is CoreStatus.Ready) {
+            val accountScope = result.accountId.take(16)
+            currentAccountScope = accountScope
             val loaded = withContext(Dispatchers.IO) {
                 val raw = runCatching {
                     store.load(
                         decrypt = { ciphertext -> decryptLocalData(ciphertext) },
                         encrypt = { plaintext -> encryptLocalData(plaintext) },
+                        accountScope = accountScope,
                     )
                 }.getOrElse { LocalState() }
                 val now = System.currentTimeMillis()
@@ -218,7 +224,7 @@ class AppViewModel(private val application: Application) : ViewModel() {
                 )
                 if (snapshot != raw) {
                     runCatching {
-                        store.save(snapshot) { plaintext -> encryptLocalData(plaintext) }
+                        store.save(snapshot, { plaintext -> encryptLocalData(plaintext) }, accountScope)
                     }
                 }
                 snapshot
@@ -253,6 +259,7 @@ class AppViewModel(private val application: Application) : ViewModel() {
     private suspend fun handleCoreEvent(event: ChatEvent) {
         when (event) {
             is ChatEvent.MessageReceived -> {
+                if (remoteMsgIds.containsKey(event.msgId)) return
                 val current = _uiState.value
                 val existing = current.chats.firstOrNull {
                     it.kind == ChatKind.CONTACT && it.accountId == event.senderId
@@ -265,17 +272,21 @@ class AppViewModel(private val application: Application) : ViewModel() {
                     listOfNotNull(saved, chat) + current.chats.filter { it.kind != ChatKind.SAVED }
                 }
                 val ttlSec = event.ttlSec.toInt()
+                val localId = UUID.randomUUID().toString()
+                val resolvedReplyTo = event.replyTo?.let { remoteMsgIds[it] ?: it }
                 val message = LocalMessage(
-                    id = UUID.randomUUID().toString(),
+                    id = localId,
                     chatId = chat.id,
                     senderId = event.senderId,
                     body = event.text,
                     timestampMs = event.timestampMs.toLong(),
-                    replyToId = event.replyTo,
+                    replyToId = resolvedReplyTo,
                     ttlSec = ttlSec,
                     expiresAtMs = if (ttlSec > 0) event.timestampMs.toLong() + ttlSec * 1000L else null,
                     status = MessageStatus.DELIVERED,
                 )
+                remoteMsgIds[event.msgId] = localId
+                localToRemoteMsgIds[localId] = event.msgId
                 val messages = LocalChatStore.purgeExpiredMessages(
                     current.messages + message, System.currentTimeMillis(),
                 )
@@ -286,21 +297,26 @@ class AppViewModel(private val application: Application) : ViewModel() {
                 retryQueuedForChat(chat.id)
             }
             is ChatEvent.TopicMessageReceived -> {
+                if (remoteMsgIds.containsKey(event.msgId)) return
                 val current = _uiState.value
                 val chat = current.chats.firstOrNull { it.topicId == event.topicId }
                 if (chat == null || chat.topicId == null) return
                 val ttlSec = event.ttlSec.toInt()
+                val localId = UUID.randomUUID().toString()
+                val resolvedReplyTo = event.replyTo?.let { remoteMsgIds[it] ?: it }
                 val message = LocalMessage(
-                    id = UUID.randomUUID().toString(),
+                    id = localId,
                     chatId = chat.id,
                     senderId = event.senderId,
                     body = event.body,
                     timestampMs = event.timestampMs.toLong(),
-                    replyToId = event.replyTo,
+                    replyToId = resolvedReplyTo,
                     ttlSec = ttlSec,
                     expiresAtMs = if (ttlSec > 0) event.timestampMs.toLong() + ttlSec * 1000L else null,
                     status = MessageStatus.DELIVERED,
                 )
+                remoteMsgIds[event.msgId] = localId
+                localToRemoteMsgIds[localId] = event.msgId
                 val messages = LocalChatStore.purgeExpiredMessages(
                     current.messages + message, System.currentTimeMillis(),
                 )
@@ -450,8 +466,12 @@ class AppViewModel(private val application: Application) : ViewModel() {
     /** Keystore'daki kurtarma ifadesini UI'da gösterim için açar (ekranda görünene kadar deşifre edilmez). */
     fun revealSeed() {
         if (_uiState.value.seedPhrase != null) return
-        val seed = runCatching { keyStore.loadEncryptedSeed() }.getOrNull()
-        _uiState.update { it.copy(seedPhrase = seed) }
+        scope.launch {
+            val seed = withContext(Dispatchers.IO) {
+                runCatching { keyStore.loadEncryptedSeed() }.getOrNull()
+            }
+            _uiState.update { it.copy(seedPhrase = seed) }
+        }
     }
 
     fun hideSeed() {
@@ -523,9 +543,12 @@ class AppViewModel(private val application: Application) : ViewModel() {
                     return@launch
                 }
                 val chat = buildTopicChat(kind, input, invite)
-                val updatedChats = withSavedChatFirst(current, chat)
                 _uiState.update { state ->
-                    state.copy(chats = updatedChats, createDialogVisible = false, createError = null)
+                    state.copy(
+                        chats = withSavedChatFirst(state, chat),
+                        createDialogVisible = false,
+                        createError = null,
+                    )
                 }
                 persistCurrent()
             }
@@ -544,21 +567,26 @@ class AppViewModel(private val application: Application) : ViewModel() {
                 createError = null,
             )
         }
+        val accountScope = currentAccountScope
         val snapshot = LocalState(
             onboardingSeen = _uiState.value.onboardingSeen,
             chats = updatedChats,
-            messages = current.messages,
+            messages = _uiState.value.messages,
         )
-        val savedOk = runCatching {
-            store.save(snapshot) { plaintext -> encryptLocalData(plaintext) }
-        }.isSuccess
-        if (!savedOk) {
-            _uiState.update { state ->
-                state.copy(
-                    chats = state.chats.filterNot { it.id == chat.id },
-                    createDialogVisible = true,
-                    createError = "Sohbet kaydedilemedi. Tekrar deneyin.",
-                )
+        scope.launch {
+            val savedOk = withContext(Dispatchers.IO) {
+                runCatching {
+                    store.save(snapshot, { plaintext -> encryptLocalData(plaintext) }, accountScope)
+                }.isSuccess
+            }
+            if (!savedOk) {
+                _uiState.update { state ->
+                    state.copy(
+                        chats = state.chats.filterNot { it.id == chat.id },
+                        createDialogVisible = true,
+                        createError = "Sohbet kaydedilemedi. Tekrar deneyin.",
+                    )
+                }
             }
         }
     }
@@ -979,16 +1007,19 @@ class AppViewModel(private val application: Application) : ViewModel() {
     private fun currentSenderId(): String =
         (_uiState.value.core as? CoreStatus.Ready)?.accountId ?: LocalChatStore.LOCAL_SENDER_ID
 
-    /** Mesaj islemlerinde aninda kalici yazma: her degisiklik sifreli dosyaya hemen islenir. */
+    /** Mesaj islemlerinde arka planda kalici yazma: UI thread bloklanmadan sifreli dosyaya islenir. */
     private fun persistCurrent() {
         val current = _uiState.value
+        val accountScope = currentAccountScope
         val snapshot = LocalState(
             onboardingSeen = current.onboardingSeen,
             chats = current.chats,
             messages = current.messages,
         )
-        runCatching {
-            store.save(snapshot) { plaintext -> encryptLocalData(plaintext) }
+        scope.launch(Dispatchers.IO) {
+            runCatching {
+                store.save(snapshot, { plaintext -> encryptLocalData(plaintext) }, accountScope)
+            }
         }
     }
 
@@ -1005,6 +1036,7 @@ class AppViewModel(private val application: Application) : ViewModel() {
 
     override fun onCleared() {
         closed = true
+        P2PForegroundService.setNetworkChangeListener(null)
         closeNode()
         runCatching { P2PForegroundService.stop(application) }
         scope.cancel()

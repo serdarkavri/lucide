@@ -107,7 +107,7 @@ pub(crate) fn hex_encode(bytes: &[u8]) -> String {
 
 /// Decodes a lowercase hex string of exactly `N` bytes.
 pub(crate) fn hex_decode<const N: usize>(hex: &str) -> Option<[u8; N]> {
-    if hex.len() != N * 2 {
+    if !hex.is_ascii() || hex.len() != N * 2 {
         return None;
     }
     let mut out = [0u8; N];
@@ -225,5 +225,12 @@ mod tests {
         assert_eq!(material.account_id, keys.account_id);
         assert_eq!(hex_encode(&material.db_key[..]), keys.db_key_hex);
         assert_eq!(format!("{:?}", material.db_key), "Zeroizing { .. }");
+    }
+
+    #[test]
+    fn hex_decode_rejects_multibyte_utf8_without_panicking() {
+        let multibyte = "ğ".repeat(32); // 64 bytes, 32 chars
+        assert_eq!(multibyte.len(), 64);
+        assert!(hex_decode::<32>(&multibyte).is_none());
     }
 }

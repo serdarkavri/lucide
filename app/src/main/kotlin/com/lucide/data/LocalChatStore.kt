@@ -76,17 +76,24 @@ data class LocalState(
  * Sahte sohbet veya sahte mesaj uretmez; yalnizca kullanici girdilerini,
  * Kayitli Mesajlar'i ve sureli mesaj temizligini yonetir.
  */
-class LocalChatStore(filesDir: File) {
-    private val stateFile = File(filesDir, STATE_FILE)
-    private val tempFile = File(filesDir, "$STATE_FILE.tmp")
+class LocalChatStore(private val filesDir: File) {
+    private val sharedEncFile = File(filesDir, STATE_FILE)
     private val legacyFile = File(filesDir, LEGACY_STATE_FILE)
     private val legacyTempFile = File(filesDir, "$LEGACY_STATE_FILE.tmp")
+
+    private fun targetFiles(accountScope: String?): Pair<File, File> {
+        val clean = accountScope?.trim()?.lowercase()?.take(16)?.filter { it in '0'..'9' || it in 'a'..'f' }
+        val fileName = if (clean.isNullOrEmpty()) STATE_FILE else "lucide_local_state_$clean.enc"
+        return File(filesDir, fileName) to File(filesDir, "$fileName.tmp")
+    }
 
     @Synchronized
     fun load(
         decrypt: (ByteArray) -> ByteArray,
         encrypt: (ByteArray) -> ByteArray,
+        accountScope: String? = null,
     ): LocalState {
+        val (stateFile, _) = targetFiles(accountScope)
         if (stateFile.exists()) {
             return try {
                 val plain = decrypt(stateFile.readBytes())
@@ -104,6 +111,22 @@ class LocalChatStore(filesDir: File) {
                 LocalState()
             }
         }
+        // Hesaba ozel dosya yoksa eski ortak sifreli dosyayi yalnizca bu anahtarla aciliyorsa tasi.
+        if (stateFile != sharedEncFile && sharedEncFile.exists()) {
+            val migrated = runCatching {
+                val plain = decrypt(sharedEncFile.readBytes())
+                try {
+                    parseState(String(plain, Charsets.UTF_8))
+                } finally {
+                    plain.fill(0)
+                }
+            }.getOrNull()
+            if (migrated != null) {
+                runCatching { save(migrated, encrypt, accountScope) }
+                return migrated
+            }
+            return LocalState()
+        }
         if (!legacyFile.exists()) return LocalState()
         val legacy = try {
             parseState(legacyFile.readText(Charsets.UTF_8))
@@ -111,7 +134,7 @@ class LocalChatStore(filesDir: File) {
             return LocalState()
         }
         runCatching {
-            save(legacy, encrypt)
+            save(legacy, encrypt, accountScope)
             if (stateFile.exists()) {
                 legacyFile.delete()
                 legacyTempFile.delete()
@@ -218,7 +241,8 @@ class LocalChatStore(filesDir: File) {
     }
 
     @Synchronized
-    fun save(state: LocalState, encrypt: (ByteArray) -> ByteArray) {
+    fun save(state: LocalState, encrypt: (ByteArray) -> ByteArray, accountScope: String? = null) {
+        val (stateFile, tempFile) = targetFiles(accountScope)
         val root = JSONObject().apply {
             put(KEY_ONBOARDING_SEEN, state.onboardingSeen)
             put(

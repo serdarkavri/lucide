@@ -9,11 +9,15 @@ import android.content.Intent;
 import android.content.pm.ServiceInfo;
 import android.net.ConnectivityManager;
 import android.net.Network;
-import android.net.NetworkCapabilities;
 import android.os.Build;
 import android.os.IBinder;
 
 import androidx.annotation.Nullable;
+
+import java.util.concurrent.Executors;
+import java.util.concurrent.ScheduledExecutorService;
+import java.util.concurrent.ScheduledFuture;
+import java.util.concurrent.TimeUnit;
 import androidx.core.app.ServiceCompat;
 import androidx.core.content.ContextCompat;
 
@@ -32,8 +36,12 @@ public final class P2PForegroundService extends Service {
     /** Rust core'a ag degisimi bildirecek callback (AppViewModel kurar). */
     private static volatile Runnable networkChangeListener;
 
+    private static final long NETWORK_CHANGE_DEBOUNCE_MS = 1200L;
+
     private ConnectivityManager connectivityManager;
     private ConnectivityManager.NetworkCallback networkCallback;
+    private ScheduledExecutorService notifyExecutor;
+    private ScheduledFuture<?> pendingNotify;
 
     /**
      * Ag degisimi dinleyicisini kurar. null verilirse bildirimler devre disi kalir.
@@ -64,21 +72,17 @@ public final class P2PForegroundService extends Service {
         } else {
             startForeground(NOTIFICATION_ID, notification);
         }
+        notifyExecutor = Executors.newSingleThreadScheduledExecutor();
         connectivityManager = (ConnectivityManager) getSystemService(Context.CONNECTIVITY_SERVICE);
         networkCallback = new ConnectivityManager.NetworkCallback() {
             @Override
             public void onAvailable(Network network) {
-                notifyNetworkChanged();
+                scheduleNetworkChanged();
             }
 
             @Override
             public void onLost(Network network) {
-                notifyNetworkChanged();
-            }
-
-            @Override
-            public void onCapabilitiesChanged(Network network, NetworkCapabilities capabilities) {
-                notifyNetworkChanged();
+                scheduleNetworkChanged();
             }
         };
         if (connectivityManager != null) {
@@ -101,6 +105,10 @@ public final class P2PForegroundService extends Service {
                 // Callback zaten kayitsiz olabilir.
             }
         }
+        if (notifyExecutor != null) {
+            notifyExecutor.shutdownNow();
+            notifyExecutor = null;
+        }
         super.onDestroy();
     }
 
@@ -110,11 +118,19 @@ public final class P2PForegroundService extends Service {
         return null;
     }
 
-    private void notifyNetworkChanged() {
-        Runnable listener = networkChangeListener;
-        if (listener != null) {
-            listener.run();
+    private synchronized void scheduleNetworkChanged() {
+        if (notifyExecutor == null || notifyExecutor.isShutdown()) {
+            return;
         }
+        if (pendingNotify != null) {
+            pendingNotify.cancel(false);
+        }
+        pendingNotify = notifyExecutor.schedule(() -> {
+            Runnable listener = networkChangeListener;
+            if (listener != null) {
+                listener.run();
+            }
+        }, NETWORK_CHANGE_DEBOUNCE_MS, TimeUnit.MILLISECONDS);
     }
 
     private void createChannel() {

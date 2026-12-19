@@ -407,7 +407,7 @@ impl LucideTransport {
                 "topic name must not be empty".to_string(),
             ));
         }
-        if name.len() > 64 {
+        if name.chars().count() > 64 {
             return Err(CoreError::InvalidConfig(
                 "topic name is too long (max 64 chars)".to_string(),
             ));
@@ -816,10 +816,9 @@ impl LucideTransport {
     }
 
     fn spawn(&self, future: impl std::future::Future<Output = ()> + Send + 'static) {
-        self.tasks
-            .lock()
-            .expect("tasks lock poisoned")
-            .spawn(future);
+        let mut tasks = self.tasks.lock().expect("tasks lock poisoned");
+        while tasks.try_join_next().is_some() {}
+        tasks.spawn(future);
     }
 
     fn emit(&self, event: ChatEvent) {
