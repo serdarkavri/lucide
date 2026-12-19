@@ -11,6 +11,7 @@
 
 use crate::ffi::CoreError;
 use ed25519_dalek::SigningKey;
+use zeroize::Zeroizing;
 
 /// Domain separation context for the Ed25519 identity key.
 pub const IDENTITY_KDF_CONTEXT: &str = "lucide-identity-ed25519-v1";
@@ -28,13 +29,21 @@ pub struct IdentityKeys {
     pub db_key_hex: String,
 }
 
+/// Internal identity material with secret buffers wrapped in `Zeroizing`.
+pub(crate) struct IdentityMaterial {
+    pub(crate) account_id: String,
+    pub(crate) db_key: Zeroizing<[u8; 32]>,
+}
+
 /// Generates a fresh random 12-word English BIP-39 recovery phrase.
 #[uniffi::export]
 pub fn generate_mnemonic() -> String {
-    let mut entropy = [0u8; ENTROPY_BYTES];
-    getrandom::fill(&mut entropy).expect("OS RNG must be available");
-    let mnemonic = bip39::Mnemonic::from_entropy(&entropy)
-        .expect("16 bytes of entropy must form a valid 12-word mnemonic");
+    let mut entropy = Zeroizing::new([0u8; ENTROPY_BYTES]);
+    getrandom::fill(entropy.as_mut()).expect("OS RNG must be available");
+    let mnemonic = Zeroizing::new(
+        bip39::Mnemonic::from_entropy(entropy.as_ref())
+            .expect("16 bytes of entropy must form a valid 12-word mnemonic"),
+    );
     mnemonic.to_string()
 }
 
@@ -42,22 +51,44 @@ pub fn generate_mnemonic() -> String {
 /// (12, 15, 18, 21 or 24 words with a correct checksum).
 #[uniffi::export]
 pub fn validate_mnemonic(phrase: String) -> bool {
-    bip39::Mnemonic::parse(phrase.trim()).is_ok()
+    let phrase = Zeroizing::new(phrase);
+    match bip39::Mnemonic::parse(phrase.trim()) {
+        Ok(mnemonic) => {
+            let _wiped = Zeroizing::new(mnemonic);
+            true
+        }
+        Err(_) => false,
+    }
 }
 
 /// Derives the Ed25519 identity keypair and the database key from a recovery phrase.
 #[uniffi::export]
 pub fn identity_from_mnemonic(phrase: String) -> Result<IdentityKeys, CoreError> {
-    let mnemonic = bip39::Mnemonic::parse(phrase.trim())
-        .map_err(|error| CoreError::InvalidMnemonic(error.to_string()))?;
-    let seed = mnemonic.to_seed("");
-    let signing_seed = blake3::derive_key(IDENTITY_KDF_CONTEXT, &seed);
+    let phrase = Zeroizing::new(phrase);
+    let material = derive_identity_material(phrase.as_str())?;
+    let db_key_hex = Zeroizing::new(hex_encode(&material.db_key[..]));
+    Ok(IdentityKeys {
+        account_id: material.account_id,
+        db_key_hex: db_key_hex.to_string(),
+    })
+}
+
+/// Shared derivation used by both the public record API and `LucideNode`.
+/// Phrase, BIP-39 seed, signing seed/key and `db_key` are all zeroized on drop.
+pub(crate) fn derive_identity_material(phrase: &str) -> Result<IdentityMaterial, CoreError> {
+    let mnemonic = Zeroizing::new(
+        bip39::Mnemonic::parse(phrase.trim())
+            .map_err(|error| CoreError::InvalidMnemonic(error.to_string()))?,
+    );
+    let seed = Zeroizing::new(mnemonic.to_seed(""));
+    let signing_seed = Zeroizing::new(blake3::derive_key(IDENTITY_KDF_CONTEXT, &seed[..]));
+    // ed25519-dalek's `zeroize` feature zeroizes `SigningKey` in its `Drop` impl.
     let signing_key = SigningKey::from_bytes(&signing_seed);
     let verifying_key = signing_key.verifying_key();
-    let db_key = blake3::derive_key(DB_KEY_KDF_CONTEXT, &seed);
-    Ok(IdentityKeys {
+    let db_key = Zeroizing::new(blake3::derive_key(DB_KEY_KDF_CONTEXT, &seed[..]));
+    Ok(IdentityMaterial {
         account_id: hex_encode(&verifying_key.to_bytes()),
-        db_key_hex: hex_encode(&db_key),
+        db_key,
     })
 }
 
@@ -143,5 +174,39 @@ mod tests {
         let keys = identity_from_mnemonic(TEST_PHRASE.to_string()).expect("valid phrase");
         assert_eq!(keys.account_id, "4d186f6404f43714083245378bc24a38b3fade177baf8f3a592a7995c50cbf17");
         assert_eq!(keys.db_key_hex, "8f3447344567ae9efb43907cc5b76c1010f1b6a3ef2b4a2d617c5c44169d6bb8");
+    }
+
+    #[test]
+    fn zeroizing_wipes_secret_material_on_drop() {
+        use std::cell::Cell;
+        use std::rc::Rc;
+        use zeroize::Zeroize;
+
+        struct DropProbe(Rc<Cell<bool>>);
+        impl Zeroize for DropProbe {
+            fn zeroize(&mut self) {
+                self.0.set(false);
+            }
+        }
+
+        let live = Rc::new(Cell::new(true));
+        {
+            let _guard = Zeroizing::new(DropProbe(live.clone()));
+            assert!(live.get());
+        }
+        assert!(!live.get());
+
+        let mut seed_like = Zeroizing::new([0xA5u8; 64]);
+        seed_like.zeroize();
+        assert!(seed_like.iter().all(|byte| *byte == 0));
+    }
+
+    #[test]
+    fn derived_material_matches_public_identity_and_keeps_db_key_secret() {
+        let material = derive_identity_material(TEST_PHRASE).expect("valid phrase");
+        let keys = identity_from_mnemonic(TEST_PHRASE.to_string()).expect("valid phrase");
+        assert_eq!(material.account_id, keys.account_id);
+        assert_eq!(hex_encode(&material.db_key[..]), keys.db_key_hex);
+        assert_eq!(format!("{:?}", material.db_key), "Zeroizing { .. }");
     }
 }

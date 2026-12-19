@@ -1,8 +1,13 @@
 package com.lucide.ui.screens
 
 import android.content.ClipData
+import android.content.ClipDescription
 import android.content.ClipboardManager
 import android.content.Context
+import android.os.Build
+import android.os.Handler
+import android.os.Looper
+import android.os.PersistableBundle
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -577,7 +582,33 @@ private fun CoreBadge(core: CoreStatus) {
     }
 }
 
+private const val CLIPBOARD_CLEAR_DELAY_MS = 30_000L
+
 internal fun copyToClipboard(context: Context, label: String, text: String) {
-    val manager = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager ?: return
-    manager.setPrimaryClip(ClipData.newPlainText(label, text))
+    val appContext = context.applicationContext
+    val manager = appContext.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager ?: return
+    val clip = ClipData.newPlainText(label, text)
+    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+        clip.description.extras = PersistableBundle().apply {
+            putBoolean(ClipDescription.EXTRA_IS_SENSITIVE, true)
+        }
+    }
+    manager.setPrimaryClip(clip)
+    Handler(Looper.getMainLooper()).postDelayed({
+        runCatching {
+            val current = manager.primaryClip
+            val currentText = current
+                ?.takeIf { it.itemCount > 0 }
+                ?.getItemAt(0)
+                ?.coerceToText(appContext)
+                ?.toString()
+            if (currentText == text) {
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                    manager.clearPrimaryClip()
+                } else {
+                    manager.setPrimaryClip(ClipData.newPlainText("", ""))
+                }
+            }
+        }
+    }, CLIPBOARD_CLEAR_DELAY_MS)
 }

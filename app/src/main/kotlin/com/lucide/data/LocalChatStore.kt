@@ -62,19 +62,60 @@ data class LocalState(
 )
 
 /**
- * Cihaz ici kalici JSON depolama: filesDir/lucide_local_state.json.
+ * Cihaz ici sifreli kalici depolama: filesDir/lucide_local_state.enc.
+ * JSON icerigi Rust cekirdekteki db_key ile ChaCha20-Poly1305 (12-bayt nonce || sifreli veri)
+ * kullanilarak sifrelenir. Eski duz metin lucide_local_state.json varsa bir kez
+ * sifreli dosyaya tasinir ve duz metin dosya silinir.
  * Sahte sohbet veya sahte mesaj uretmez; yalnizca kullanici girdilerini,
- * Kayitli Mesajlar'i ve süreli mesaj temizligini yonetir.
+ * Kayitli Mesajlar'i ve sureli mesaj temizligini yonetir.
  */
 class LocalChatStore(filesDir: File) {
     private val stateFile = File(filesDir, STATE_FILE)
     private val tempFile = File(filesDir, "$STATE_FILE.tmp")
+    private val legacyFile = File(filesDir, LEGACY_STATE_FILE)
+    private val legacyTempFile = File(filesDir, "$LEGACY_STATE_FILE.tmp")
 
     @Synchronized
-    fun load(): LocalState {
-        if (!stateFile.exists()) return LocalState()
+    fun load(
+        decrypt: (ByteArray) -> ByteArray,
+        encrypt: (ByteArray) -> ByteArray,
+    ): LocalState {
+        if (stateFile.exists()) {
+            return try {
+                val plain = decrypt(stateFile.readBytes())
+                val loaded = try {
+                    parseState(String(plain, Charsets.UTF_8))
+                } finally {
+                    plain.fill(0)
+                }
+                if (legacyFile.exists() || legacyTempFile.exists()) {
+                    legacyFile.delete()
+                    legacyTempFile.delete()
+                }
+                loaded
+            } catch (_: Exception) {
+                LocalState()
+            }
+        }
+        if (!legacyFile.exists()) return LocalState()
+        val legacy = try {
+            parseState(legacyFile.readText(Charsets.UTF_8))
+        } catch (_: Exception) {
+            return LocalState()
+        }
+        runCatching {
+            save(legacy, encrypt)
+            if (stateFile.exists()) {
+                legacyFile.delete()
+                legacyTempFile.delete()
+            }
+        }
+        return legacy
+    }
+
+    private fun parseState(json: String): LocalState {
         return try {
-            val root = JSONObject(stateFile.readText())
+            val root = JSONObject(json)
             val chatsJson = root.optJSONArray(KEY_CHATS) ?: JSONArray()
             val chats = buildList {
                 for (index in 0 until chatsJson.length()) {
@@ -164,7 +205,7 @@ class LocalChatStore(filesDir: File) {
     }
 
     @Synchronized
-    fun save(state: LocalState) {
+    fun save(state: LocalState, encrypt: (ByteArray) -> ByteArray) {
         val root = JSONObject().apply {
             put(KEY_ONBOARDING_SEEN, state.onboardingSeen)
             put(
@@ -216,10 +257,16 @@ class LocalChatStore(filesDir: File) {
                 },
             )
         }
+        val plaintext = root.toString(2).toByteArray(Charsets.UTF_8)
+        val encrypted = try {
+            encrypt(plaintext)
+        } finally {
+            plaintext.fill(0)
+        }
         stateFile.parentFile?.mkdirs()
-        tempFile.writeText(root.toString(2))
+        tempFile.writeBytes(encrypted)
         if (!tempFile.renameTo(stateFile)) {
-            stateFile.writeText(tempFile.readText())
+            stateFile.writeBytes(tempFile.readBytes())
             tempFile.delete()
         }
     }
@@ -234,7 +281,8 @@ class LocalChatStore(filesDir: File) {
             300 to "5dk",
             86400 to "24s",
         )
-        private const val STATE_FILE = "lucide_local_state.json"
+        private const val STATE_FILE = "lucide_local_state.enc"
+        private const val LEGACY_STATE_FILE = "lucide_local_state.json"
         private const val KEY_ONBOARDING_SEEN = "onboardingSeen"
         private const val KEY_CHATS = "chats"
         private const val KEY_MESSAGES = "messages"

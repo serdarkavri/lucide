@@ -1,6 +1,7 @@
 package com.lucide.viewmodel
 
 import android.app.Application
+import android.content.Context
 import androidx.lifecycle.ViewModel
 import com.lucide.bridge.HardwareKeyStore
 import com.lucide.data.Chat
@@ -50,6 +51,7 @@ data class AppUiState(
     val restoreInProgress: Boolean = false,
     val restoreError: String? = null,
     val restoreSuccess: Boolean = false,
+    val secureScreenEnabled: Boolean = true,
 )
 
 /** Aktif klasor + arama sorgusuna gore sohbetleri suzer. */
@@ -86,33 +88,18 @@ class AppViewModel(application: Application) : ViewModel() {
     @Volatile
     private var closed: Boolean = false
 
-    private val _uiState = MutableStateFlow(AppUiState())
+    private val settingsPrefs =
+        application.getSharedPreferences(SETTINGS_PREFS, Context.MODE_PRIVATE)
+
+    private val _uiState = MutableStateFlow(
+        AppUiState(
+            secureScreenEnabled = settingsPrefs.getBoolean(KEY_SECURE_SCREEN, true),
+        ),
+    )
     val uiState: StateFlow<AppUiState> = _uiState.asStateFlow()
 
     init {
         scope.launch {
-            val loaded = withContext(Dispatchers.IO) { store.load() }
-            val now = System.currentTimeMillis()
-            val cleanedMessages = LocalChatStore.purgeExpiredMessages(loaded.messages, now)
-            val refreshedChats = LocalChatStore.refreshChatPreviews(loaded.chats, cleanedMessages)
-            val changed = cleanedMessages.size != loaded.messages.size || refreshedChats != loaded.chats
-            if (changed) {
-                val snapshot = LocalState(
-                    onboardingSeen = loaded.onboardingSeen,
-                    chats = refreshedChats,
-                    messages = cleanedMessages,
-                )
-                withContext(Dispatchers.IO) {
-                    runCatching { store.save(snapshot) }
-                }
-            }
-            _uiState.update { state ->
-                state.copy(
-                    chats = refreshedChats,
-                    messages = cleanedMessages,
-                    onboardingSeen = loaded.onboardingSeen,
-                )
-            }
             val mnemonic = prepareIdentity()
             startCore(mnemonic)
         }
@@ -170,25 +157,39 @@ class AppViewModel(application: Application) : ViewModel() {
         }
 
         if (result is CoreStatus.Ready) {
-            val current = _uiState.value
-            val merged = LocalChatStore.ensureSavedChat(current.chats, result.accountId)
-            if (merged != current.chats) {
+            val loaded = withContext(Dispatchers.IO) {
+                val raw = runCatching {
+                    store.load(
+                        decrypt = { ciphertext -> decryptLocalData(ciphertext) },
+                        encrypt = { plaintext -> encryptLocalData(plaintext) },
+                    )
+                }.getOrElse { LocalState() }
+                val now = System.currentTimeMillis()
+                val cleanedMessages = LocalChatStore.purgeExpiredMessages(raw.messages, now)
+                val mergedChats = LocalChatStore.ensureSavedChat(raw.chats, result.accountId)
+                val refreshedChats = LocalChatStore.refreshChatPreviews(mergedChats, cleanedMessages)
                 val snapshot = LocalState(
-                    onboardingSeen = current.onboardingSeen,
-                    chats = merged,
-                    messages = current.messages,
+                    onboardingSeen = raw.onboardingSeen,
+                    chats = refreshedChats,
+                    messages = cleanedMessages,
                 )
-                withContext(Dispatchers.IO) {
-                    runCatching { store.save(snapshot) }
+                if (snapshot != raw) {
+                    runCatching {
+                        store.save(snapshot) { plaintext -> encryptLocalData(plaintext) }
+                    }
                 }
+                snapshot
             }
             _uiState.update { state ->
                 val firstBoot = !state.initialized
+                val onboardingSeen = loaded.onboardingSeen || state.onboardingSeen
                 state.copy(
                     initialized = true,
                     core = result,
-                    chats = merged,
-                    onboardingVisible = if (firstBoot) !state.onboardingSeen else state.onboardingVisible,
+                    onboardingSeen = onboardingSeen,
+                    chats = loaded.chats,
+                    messages = loaded.messages,
+                    onboardingVisible = if (firstBoot) !onboardingSeen else state.onboardingVisible,
                 )
             }
         } else {
@@ -201,6 +202,26 @@ class AppViewModel(application: Application) : ViewModel() {
                 )
             }
         }
+    }
+
+    /** Aktif Rust cekirdeginin db_key'i ile yerel veriyi ChaCha20-Poly1305 ile sifreler. */
+    private fun encryptLocalData(plaintext: ByteArray): ByteArray {
+        val active = synchronized(nodeLock) { node }
+            ?: throw IllegalStateException("Core hazır değil")
+        return active.encryptLocalData(plaintext)
+    }
+
+    /** Aktif Rust cekirdeginin db_key'i ile sifreli yerel veriyi cozer. */
+    private fun decryptLocalData(ciphertext: ByteArray): ByteArray {
+        val active = synchronized(nodeLock) { node }
+            ?: throw IllegalStateException("Core hazır değil")
+        return active.decryptLocalData(ciphertext)
+    }
+
+    fun setSecureScreenEnabled(enabled: Boolean) {
+        if (_uiState.value.secureScreenEnabled == enabled) return
+        settingsPrefs.edit().putBoolean(KEY_SECURE_SCREEN, enabled).apply()
+        _uiState.update { it.copy(secureScreenEnabled = enabled) }
     }
 
     fun retryCore() {
@@ -330,7 +351,9 @@ class AppViewModel(application: Application) : ViewModel() {
             chats = updatedChats,
             messages = current.messages,
         )
-        val savedOk = runCatching { store.save(snapshot) }.isSuccess
+        val savedOk = runCatching {
+            store.save(snapshot) { plaintext -> encryptLocalData(plaintext) }
+        }.isSuccess
         if (!savedOk) {
             _uiState.update { state ->
                 state.copy(
@@ -525,7 +548,7 @@ class AppViewModel(application: Application) : ViewModel() {
     private fun currentSenderId(): String =
         (_uiState.value.core as? CoreStatus.Ready)?.accountId ?: LocalChatStore.LOCAL_SENDER_ID
 
-    /** Mesaj islemlerinde aninda kalici yazma: her degisiklik JSON'a hemen islenir. */
+    /** Mesaj islemlerinde aninda kalici yazma: her degisiklik sifreli dosyaya hemen islenir. */
     private fun persistCurrent() {
         val current = _uiState.value
         val snapshot = LocalState(
@@ -533,7 +556,9 @@ class AppViewModel(application: Application) : ViewModel() {
             chats = current.chats,
             messages = current.messages,
         )
-        runCatching { store.save(snapshot) }
+        runCatching {
+            store.save(snapshot) { plaintext -> encryptLocalData(plaintext) }
+        }
     }
 
     private fun closeNode() {
@@ -555,6 +580,8 @@ class AppViewModel(application: Application) : ViewModel() {
     }
 
     companion object {
+        private const val SETTINGS_PREFS = "lucide_prefs"
+        private const val KEY_SECURE_SCREEN = "secure_screen_enabled"
         private val ACCOUNT_ID_REGEX = Regex("^[0-9a-fA-F]{64}$")
     }
 }

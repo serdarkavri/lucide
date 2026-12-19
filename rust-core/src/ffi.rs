@@ -5,8 +5,16 @@
 //! Since Phase 3.1 `account_id()` is the real Ed25519 public key derived from
 //! the BIP-39 mnemonic in `NodeConfig` (see `crate::identity`).
 
+use chacha20poly1305::aead::{Aead, KeyInit};
+use chacha20poly1305::{ChaCha20Poly1305, Nonce};
 use std::ffi::{c_char, c_void, CString};
 use std::sync::Arc;
+use zeroize::Zeroizing;
+
+/// ChaCha20-Poly1305 nonce length in bytes (96-bit random nonce).
+const LOCAL_NONCE_LEN: usize = 12;
+/// Poly1305 authentication tag length in bytes.
+const LOCAL_TAG_LEN: usize = 16;
 
 /// Node configuration passed from Kotlin/Java via UniFFI.
 #[derive(Debug, uniffi::Record)]
@@ -29,6 +37,9 @@ pub enum CoreError {
     /// The recovery phrase is not a valid BIP-39 mnemonic.
     #[error("invalid mnemonic: {0}")]
     InvalidMnemonic(String),
+    /// Local ChaCha20-Poly1305 encryption, decryption or RNG failure.
+    #[error("crypto error: {0}")]
+    Crypto(String),
 }
 
 /// Minimal node handle. Real P2P state will be added in later phases.
@@ -36,6 +47,13 @@ pub enum CoreError {
 pub struct LucideNode {
     _config: NodeConfig,
     account_id: String,
+    /// 32-byte local storage key derived from the recovery phrase, zeroized on drop.
+    db_key: Zeroizing<[u8; 32]>,
+}
+
+/// Builds the ChaCha20-Poly1305 cipher from the local database key.
+fn local_cipher(db_key: &[u8; 32]) -> ChaCha20Poly1305 {
+    ChaCha20Poly1305::new_from_slice(&db_key[..]).expect("db_key is exactly 32 bytes")
 }
 
 fn ping_message() -> String {
@@ -45,18 +63,20 @@ fn ping_message() -> String {
 #[uniffi::export]
 impl LucideNode {
     /// Validates config, derives the Ed25519 identity from the mnemonic and
-    /// creates a node handle.
+    /// creates a node handle. The mnemonic is wiped and not retained by the node.
     #[uniffi::constructor]
-    pub fn start(config: NodeConfig) -> Result<Arc<Self>, CoreError> {
+    pub fn start(mut config: NodeConfig) -> Result<Arc<Self>, CoreError> {
         if config.data_dir.trim().is_empty() {
             return Err(CoreError::InvalidConfig(
                 "data_dir must not be empty".to_string(),
             ));
         }
-        let identity = crate::identity::identity_from_mnemonic(config.mnemonic.clone())?;
+        let mnemonic = Zeroizing::new(std::mem::take(&mut config.mnemonic));
+        let identity = crate::identity::derive_identity_material(mnemonic.as_str())?;
         Ok(Arc::new(Self {
             _config: config,
             account_id: identity.account_id,
+            db_key: identity.db_key,
         }))
     }
 
@@ -68,6 +88,41 @@ impl LucideNode {
     /// Returns a static health string proving the core is loaded and callable.
     pub fn health_check(&self) -> String {
         ping_message()
+    }
+
+    /// Encrypts local app state with `db_key` using ChaCha20-Poly1305.
+    ///
+    /// Output layout: 12-byte random nonce || ciphertext || 16-byte Poly1305 tag.
+    pub fn encrypt_local_data(&self, plaintext: Vec<u8>) -> Result<Vec<u8>, CoreError> {
+        let plaintext = Zeroizing::new(plaintext);
+        let mut nonce_bytes = [0u8; LOCAL_NONCE_LEN];
+        getrandom::fill(&mut nonce_bytes)
+            .map_err(|error| CoreError::Crypto(format!("nonce generation failed: {error}")))?;
+        let nonce = Nonce::from(nonce_bytes);
+        let cipher = local_cipher(&self.db_key);
+        let ciphertext = cipher
+            .encrypt(&nonce, plaintext.as_slice())
+            .map_err(|error| CoreError::Crypto(format!("local encryption failed: {error}")))?;
+        let mut sealed = Vec::with_capacity(LOCAL_NONCE_LEN + ciphertext.len());
+        sealed.extend_from_slice(&nonce_bytes);
+        sealed.extend_from_slice(&ciphertext);
+        Ok(sealed)
+    }
+
+    /// Decrypts data produced by `encrypt_local_data`.
+    /// Rejects truncated, tampered or wrong-key input with `CoreError::Crypto`.
+    pub fn decrypt_local_data(&self, ciphertext: Vec<u8>) -> Result<Vec<u8>, CoreError> {
+        if ciphertext.len() < LOCAL_NONCE_LEN + LOCAL_TAG_LEN {
+            return Err(CoreError::Crypto("ciphertext is too short".to_string()));
+        }
+        let (nonce_bytes, body) = ciphertext.split_at(LOCAL_NONCE_LEN);
+        let mut nonce_array = [0u8; LOCAL_NONCE_LEN];
+        nonce_array.copy_from_slice(nonce_bytes);
+        let nonce = Nonce::from(nonce_array);
+        let cipher = local_cipher(&self.db_key);
+        cipher
+            .decrypt(&nonce, body)
+            .map_err(|_| CoreError::Crypto("authentication failed".to_string()))
     }
 }
 
@@ -165,5 +220,98 @@ mod tests {
             LucideNode::start(config),
             Err(CoreError::InvalidMnemonic(_))
         ));
+    }
+
+    #[test]
+    fn start_wipes_and_does_not_retain_mnemonic() {
+        let mnemonic = generate_mnemonic();
+        let node = LucideNode::start(test_config(&mnemonic)).expect("start");
+        assert!(node._config.mnemonic.is_empty());
+    }
+
+    #[test]
+    fn encrypt_decrypt_roundtrip_uses_random_nonce() {
+        let node = LucideNode::start(test_config(&generate_mnemonic())).expect("start");
+        let plaintext = br#"{"chats":[],"messages":["merhaba lucide"]}"#.to_vec();
+        let first = node.encrypt_local_data(plaintext.clone()).expect("encrypt");
+        let second = node.encrypt_local_data(plaintext.clone()).expect("encrypt again");
+
+        assert_eq!(first.len(), LOCAL_NONCE_LEN + plaintext.len() + LOCAL_TAG_LEN);
+        assert_ne!(first, second);
+        assert_ne!(&first[..LOCAL_NONCE_LEN], &second[..LOCAL_NONCE_LEN]);
+        assert_ne!(&first[LOCAL_NONCE_LEN..LOCAL_NONCE_LEN + plaintext.len()], plaintext.as_slice());
+
+        let decrypted = node.decrypt_local_data(first).expect("decrypt");
+        assert_eq!(decrypted, plaintext);
+
+        let empty = node.encrypt_local_data(Vec::new()).expect("encrypt empty");
+        assert_eq!(empty.len(), LOCAL_NONCE_LEN + LOCAL_TAG_LEN);
+        assert_eq!(node.decrypt_local_data(empty).expect("decrypt empty"), Vec::<u8>::new());
+    }
+
+    #[test]
+    fn decrypt_rejects_tampered_and_truncated_ciphertext() {
+        let node = LucideNode::start(test_config(&generate_mnemonic())).expect("start");
+        let sealed = node
+            .encrypt_local_data(b"secret local state".to_vec())
+            .expect("encrypt");
+
+        let mut tampered_tag = sealed.clone();
+        let last = tampered_tag.len() - 1;
+        tampered_tag[last] ^= 0x01;
+        assert!(matches!(
+            node.decrypt_local_data(tampered_tag),
+            Err(CoreError::Crypto(_))
+        ));
+
+        let mut tampered_nonce = sealed.clone();
+        tampered_nonce[0] ^= 0x01;
+        assert!(matches!(
+            node.decrypt_local_data(tampered_nonce),
+            Err(CoreError::Crypto(_))
+        ));
+
+        let mut tampered_body = sealed.clone();
+        tampered_body[LOCAL_NONCE_LEN] ^= 0x80;
+        assert!(matches!(
+            node.decrypt_local_data(tampered_body),
+            Err(CoreError::Crypto(_))
+        ));
+
+        assert!(matches!(
+            node.decrypt_local_data(Vec::new()),
+            Err(CoreError::Crypto(_))
+        ));
+        assert!(matches!(
+            node.decrypt_local_data(sealed[..LOCAL_NONCE_LEN + LOCAL_TAG_LEN - 1].to_vec()),
+            Err(CoreError::Crypto(_))
+        ));
+    }
+
+    #[test]
+    fn decrypt_with_wrong_identity_key_fails() {
+        let alice = LucideNode::start(test_config(&generate_mnemonic())).expect("alice");
+        let bob = LucideNode::start(test_config(&generate_mnemonic())).expect("bob");
+        let sealed = alice
+            .encrypt_local_data(b"alice local state".to_vec())
+            .expect("encrypt");
+        assert!(matches!(
+            bob.decrypt_local_data(sealed),
+            Err(CoreError::Crypto(_))
+        ));
+    }
+
+    #[test]
+    fn same_mnemonic_nodes_share_local_key() {
+        let mnemonic = generate_mnemonic();
+        let first = LucideNode::start(test_config(&mnemonic)).expect("first");
+        let second = LucideNode::start(test_config(&mnemonic)).expect("second");
+        let sealed = first
+            .encrypt_local_data(b"shared key state".to_vec())
+            .expect("encrypt");
+        assert_eq!(
+            second.decrypt_local_data(sealed).expect("decrypt"),
+            b"shared key state".to_vec()
+        );
     }
 }

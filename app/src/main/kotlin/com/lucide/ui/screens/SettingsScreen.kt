@@ -23,6 +23,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -59,6 +60,8 @@ fun SettingsScreen(
     onBack: () -> Unit,
     onShowOnboarding: () -> Unit,
     onRetryCore: () -> Unit,
+    secureScreenEnabled: Boolean,
+    onToggleSecureScreen: (Boolean) -> Unit,
 ) {
     BackHandler(onBack = onBack)
     val context = LocalContext.current
@@ -236,6 +239,56 @@ fun SettingsScreen(
                 Spacer(Modifier.height(14.dp))
 
                 Surface(
+                    modifier = Modifier.fillMaxWidth(),
+                    color = LucidePalette.Surface,
+                    shape = RoundedCornerShape(18.dp),
+                    border = BorderStroke(1.dp, LucidePalette.Outline),
+                ) {
+                    Row(
+                        modifier = Modifier.padding(16.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(40.dp)
+                                .clip(CircleShape)
+                                .background(LucidePalette.SurfaceVariant),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Icon(
+                                imageVector = LucideIcons.Lock,
+                                contentDescription = null,
+                                tint = LucidePalette.Accent,
+                                modifier = Modifier.size(20.dp),
+                            )
+                        }
+                        Spacer(Modifier.width(12.dp))
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = "Ekran görüntüsünü engelle",
+                                color = LucidePalette.TextPrimary,
+                                fontSize = 14.sp,
+                                fontWeight = FontWeight.SemiBold,
+                            )
+                            Spacer(Modifier.height(2.dp))
+                            Text(
+                                text = "FLAG_SECURE açıkken ekran görüntüsü ve ekran kaydı engellenir.",
+                                color = LucidePalette.TextSecondary,
+                                fontSize = 12.sp,
+                                lineHeight = 17.sp,
+                            )
+                        }
+                        Spacer(Modifier.width(8.dp))
+                        Switch(
+                            checked = secureScreenEnabled,
+                            onCheckedChange = onToggleSecureScreen,
+                        )
+                    }
+                }
+
+                Spacer(Modifier.height(14.dp))
+
+                Surface(
                     modifier = Modifier
                         .fillMaxWidth()
                         .clip(RoundedCornerShape(18.dp))
@@ -289,7 +342,7 @@ fun SettingsScreen(
                 Spacer(Modifier.height(16.dp))
 
                 Text(
-                    text = "Yerel sohbetler cihaz içinde lucide_local_state.json dosyasında saklanır. Kurtarma ifadesi Android Keystore ile şifrelenir. Faz 3.2'de Rust SQLCipher'a taşınacak.",
+                    text = "Yerel sohbetler ChaCha20-Poly1305 ile şifrelenerek cihaz içinde lucide_local_state.enc dosyasında saklanır. Kurtarma ifadesi Android Keystore ile şifrelenir.",
                     color = LucidePalette.TextSecondary,
                     fontSize = 12.sp,
                     lineHeight = 18.sp,

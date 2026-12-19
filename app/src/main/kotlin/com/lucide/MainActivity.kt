@@ -2,6 +2,7 @@ package com.lucide
 
 import android.graphics.Color
 import android.os.Bundle
+import android.view.WindowManager
 import androidx.activity.ComponentActivity
 import androidx.activity.SystemBarStyle
 import androidx.activity.compose.setContent
@@ -38,6 +39,8 @@ import com.lucide.viewmodel.CoreStatus
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        // Varsayilan olarak ekran goruntusu / ekran kaydi engelli; Ayarlar'dan kapatilabilir.
+        window.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
         enableEdgeToEdge(
             statusBarStyle = SystemBarStyle.dark(Color.TRANSPARENT),
             navigationBarStyle = SystemBarStyle.dark(Color.TRANSPARENT),
@@ -55,6 +58,13 @@ class MainActivity : ComponentActivity() {
         setContent {
             LucideTheme {
                 val state by viewModel.uiState.collectAsState()
+                LaunchedEffect(state.secureScreenEnabled) {
+                    if (state.secureScreenEnabled) {
+                        window.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
+                    } else {
+                        window.clearFlags(WindowManager.LayoutParams.FLAG_SECURE)
+                    }
+                }
                 when {
                     !state.initialized -> LoadingScreen()
                     state.onboardingVisible -> OnboardingScreen(
@@ -81,6 +91,8 @@ class MainActivity : ComponentActivity() {
                         onBack = viewModel::closeSettings,
                         onShowOnboarding = viewModel::reopenOnboarding,
                         onRetryCore = viewModel::retryCore,
+                        secureScreenEnabled = state.secureScreenEnabled,
+                        onToggleSecureScreen = viewModel::setSecureScreenEnabled,
                     )
                     state.activeChatId != null -> {
                         val chat = state.chats.firstOrNull { it.id == state.activeChatId }
