@@ -881,8 +881,7 @@ class AppViewModel(private val application: Application) : ViewModel() {
 
     private fun formatSendError(error: Throwable): String {
         val raw = (error.message ?: error.javaClass.simpleName)
-            .replace('
-', ' ')
+            .replace('\n', ' ')
             .trim()
         return when {
             raw.contains("timed out", ignoreCase = true) ->
