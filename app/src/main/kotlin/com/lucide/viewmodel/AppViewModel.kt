@@ -82,7 +82,7 @@ fun AppUiState.visibleChats(): List<Chat> {
     }
 }
 
-class AppViewModel(application: Application) : ViewModel() {
+class AppViewModel(private val application: Application) : ViewModel() {
     private val keyStore = HardwareKeyStore(application)
     private val store = LocalChatStore(application.filesDir)
     private val dataDir: String = application.filesDir.absolutePath

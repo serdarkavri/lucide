@@ -1,6 +1,6 @@
 # STATE.md — Lucide Canlı Hafıza
 
-> Son güncelleme: 2026-12-19 — Faz 4.1 TAMAMLANDI (canlı iroh QUIC P2P mesajlaşma + NAT geçişi + RelayOnly + P2PForegroundService).
+> Son güncelleme: 2026-12-19 — Faz 4.1 TAMAMLANDI (canlı iroh QUIC P2P mesajlaşma + NAT geçişi + RelayOnly + P2PForegroundService). AppViewModel `application` referans düzeltmesi eklendi.
 
 ## Aktif Faz
 - **Faz 1 — İskelet & FFI: TAMAMLANDI**
@@ -16,7 +16,7 @@
 - `rust-core/src/ffi.rs` — `NodeConfig.transport_mode`; `attach_listener`, `send_text` (20 sn timeout), `on_network_changed`, `shutdown`, `p2p_status`; `CoreError::Network`
 - `app/src/main/java/com/lucide/bridge/P2PForegroundService.java` — `ConnectivityManager.NetworkCallback` + `FOREGROUND_SERVICE_DATA_SYNC`, statik dinleyici
 - `app/src/main/AndroidManifest.xml` — `FOREGROUND_SERVICE`, `FOREGROUND_SERVICE_DATA_SYNC`, servis bildirimi
-- `app/src/main/kotlin/com/lucide/viewmodel/AppViewModel.kt` — `ChatEventListener` canlı olay işleme, otomatik kişi sohbeti, `QUEUED` → `DELIVERED`, `remoteMsgIds` eşlemesi, taşıma modu tercihi
+- `app/src/main/kotlin/com/lucide/viewmodel/AppViewModel.kt` — `ChatEventListener` canlı olay işleme, otomatik kişi sohbeti, `QUEUED` → `DELIVERED`, `remoteMsgIds` eşlemesi, taşıma modu tercihi; `private val application` (üye fonksiyonlarda `Context`/`Application` erişimi)
 - `app/src/main/kotlin/com/lucide/ui/screens/SettingsScreen.kt` — P2P/Relay durum kartı + `DirectP2p`/`RelayOnly` seçici
 - `app/src/main/kotlin/com/lucide/ui/screens/ChatScreen.kt` — `DELIVERED` çift tik ikonu
 - `docs/PROTOCOL.md` — v0.5 (postcard `EnvelopeV1` + ayrık Ed25519 imza, Faz 4.1 FFI semantiği)
