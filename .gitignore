@@ -15,6 +15,10 @@ captures/
 .externalNativeBuild/
 .cxx/
 *.hprof
+*.apk
+*.aab
+app/src/main/jniLibs/
+dist/
 
 # Gizli anahtarlar ve ortam dosyaları (asla commit edilmez)
 *.keystore

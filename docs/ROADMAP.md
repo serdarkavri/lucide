@@ -12,7 +12,9 @@
 - [x] `rust-core/src/lib.rs` + `src/ffi.rs` (`LucideNode` ping / `health_check() -> String`)
 - [x] `app/src/main/java/com/lucide/bridge/NativeBridge.java` (`loadLibrary`, `nativePing()`)
 - [x] `cargo check` doğrulaması
-- [ ] Gradle + Android proje iskeleti (`app/`, `gradle/libs.versions.toml`)
+- [x] Gradle + Android proje iskeleti (`app/`, `gradle/libs.versions.toml`)
+- [x] Compose koyu ping ekranı (`MainActivity.kt`, `NativeBridge.nativePing()` + `UnsatisfiedLinkError`)
+- [x] GitHub Actions `android-release.yml` (Rust `.so` + APK artifact + `v*`/manuel Release)
 - [ ] `cargo-ndk` ile Android `.so` derleme ve UniFFI `LucideNode::start` / `account_id()` ping doğrulaması
 
 ## Faz 2 — Session Tarzı UI Kabuğu
