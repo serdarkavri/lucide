@@ -110,7 +110,7 @@ jobs:
           KEYSTORE_PATH="$RUNNER_TEMP/lucide-release.keystore"
           if [ -n "$ANDROID_KEYSTORE_BASE64" ]; then
             printf '%s' "$ANDROID_KEYSTORE_BASE64" | base64 -d > "$KEYSTORE_PATH"
-            echo "LUCIDE_KEYSTORE_PATH=$KEYSTORE_PATH" >> "$GITHUB_ENV"
+            echo "ANDROID_KEYSTORE_PATH=$KEYSTORE_PATH" >> "$GITHUB_ENV"
             echo "has_keystore=true" >> "$GITHUB_OUTPUT"
           else
             echo "has_keystore=false" >> "$GITHUB_OUTPUT"
@@ -118,15 +118,25 @@ jobs:
 
       - name: Build APK with Gradle
         env:
-          LUCIDE_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
-          LUCIDE_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
-          LUCIDE_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
         run: |
+          VERSION_CODE="${{ github.run_number }}"
+          VERSION_NAME="0.1.${VERSION_CODE}"
           if [ "${{ steps.signing.outputs.has_keystore }}" = "true" ]; then
-            gradle :app:assembleDebug :app:assembleRelease --no-daemon
+            gradle :app:assembleDebug :app:assembleRelease -PversionCode="$VERSION_CODE" -PversionName="$VERSION_NAME" --no-daemon
           else
-            gradle :app:assembleDebug --no-daemon
+            gradle :app:assembleDebug -PversionCode="$VERSION_CODE" -PversionName="$VERSION_NAME" --no-daemon
           fi
+
+      - name: Verify signed release APK
+        if: steps.signing.outputs.has_keystore == 'true'
+        run: |
+          APK="app/build/outputs/apk/release/app-release.apk"
+          test -f "$APK"
+          APKSIGNER="$(find "$ANDROID_HOME/build-tools" -name apksigner -type f | sort -V | tail -n 1)"
+          "$APKSIGNER" verify --print-certs "$APK"
 
       - name: Prepare APK artifact
         id: apk
