@@ -8,10 +8,10 @@
 - [x] Özel `lucide` GitHub reposu (`origin`) ve ilk push
 
 ## Faz 1 — İskelet & FFI
-- [ ] `rust-core/Cargo.toml` (`lucide_core`, `cdylib` + `rlib`)
-- [ ] `rust-core/src/lib.rs` + `src/ffi.rs` (`LucideNode` ping / `health_check() -> String`)
-- [ ] `app/src/main/java/com/lucide/bridge/NativeBridge.java` (`loadLibrary`, `nativePing()`)
-- [ ] `cargo check` doğrulaması
+- [x] `rust-core/Cargo.toml` (`lucide_core`, `cdylib` + `rlib`)
+- [x] `rust-core/src/lib.rs` + `src/ffi.rs` (`LucideNode` ping / `health_check() -> String`)
+- [x] `app/src/main/java/com/lucide/bridge/NativeBridge.java` (`loadLibrary`, `nativePing()`)
+- [x] `cargo check` doğrulaması
 - [ ] Gradle + Android proje iskeleti (`app/`, `gradle/libs.versions.toml`)
 - [ ] `cargo-ndk` ile Android `.so` derleme ve UniFFI `LucideNode::start` / `account_id()` ping doğrulaması
 

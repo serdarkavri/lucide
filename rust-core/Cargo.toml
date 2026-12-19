@@ -1,0 +1,11 @@
+[package]
+name = "lucide_core"
+version = "0.1.0"
+edition = "2021"
+description = "Lucide P2P core (minimal FFI ping skeleton)"
+
+[lib]
+name = "lucide_core"
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
