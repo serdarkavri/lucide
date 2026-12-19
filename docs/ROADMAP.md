@@ -15,7 +15,8 @@
 - [x] Gradle + Android proje iskeleti (`app/`, `gradle/libs.versions.toml`)
 - [x] Compose koyu ping ekranı (`MainActivity.kt`, `NativeBridge.nativePing()` + `UnsatisfiedLinkError`)
 - [x] GitHub Actions `android-release.yml` (Rust `.so` + APK artifact + `v*`/manuel Release)
-- [ ] `cargo-ndk` ile Android `.so` derleme ve UniFFI `LucideNode::start` / `account_id()` ping doğrulaması
+- [x] `cargo-ndk` ile Android `.so` derleme (GitHub Actions run `50514982703` yeşil)
+- [ ] UniFFI `LucideNode::start` / `account_id()` ping doğrulaması
 
 ## Faz 2 — Session Tarzı UI Kabuğu
 - [ ] Koyu-öncelikli minimalist gizlilik teması + Lucide ikon seti
