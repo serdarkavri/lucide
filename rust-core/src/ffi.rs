@@ -225,6 +225,24 @@ type JniEnvPtr = *mut *const *const c_void;
 /// Raw JNI object reference (`jstring` / `jclass`).
 type JObjectPtr = *mut c_void;
 
+/// Android: `System.loadLibrary` sırasında JVM tarafından çağrılır.
+///
+/// `iroh::dns::install_android_jni_context` ile JVM ve uygulama bağlamını
+/// kaydeder; iroh böylece sistem DNS adlarını (ConnectivityManager) JNI
+/// üzerinden okuyabilir. Bu çağrı olmadan Android'de `ndk-context` paniğe
+/// gider ve relay/DNS bağlantısı kurulamaz (bkz. `network.rs`).
+#[cfg(target_os = "android")]
+#[no_mangle]
+pub extern "system" fn JNI_OnLoad(
+    vm: *mut c_void,
+    reserved: *mut c_void,
+) -> std::os::raw::c_int {
+    // SAFETY: `vm` ve `reserved` JVM tarafından sağlanır ve süreç ömrünce geçerlidir.
+    unsafe { iroh::dns::install_android_jni_context(vm, reserved) };
+    // JNI_VERSION_1_6 (0x00010006)
+    0x0001_0006
+}
+
 /// JNI table index of `NewStringUTF` in `JNINativeInterface`.
 const JNI_NEW_STRING_UTF_INDEX: usize = 167;
 

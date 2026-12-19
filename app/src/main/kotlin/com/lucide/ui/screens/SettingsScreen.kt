@@ -39,6 +39,7 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.activity.compose.BackHandler
@@ -59,6 +60,7 @@ fun SettingsScreen(
     transportMode: TransportMode,
     p2pStatus: String?,
     onSelectTransportMode: (TransportMode) -> Unit,
+    onRefreshNetwork: () -> Unit,
     onRevealSeed: () -> Unit,
     onHideSeed: () -> Unit,
     onRestore: (String) -> Unit,
@@ -251,13 +253,30 @@ fun SettingsScreen(
                                         else LucidePalette.TextSecondary,
                                     ),
                             )
-                            Spacer(Modifier.width(6.dp))
+                        }
+                        Spacer(Modifier.height(12.dp))
+                        Row(verticalAlignment = Alignment.CenterVertically) {
                             Text(
                                 text = p2pStatus ?: "başlatılıyor…",
                                 color = LucidePalette.TextSecondary,
                                 fontSize = 11.sp,
+                                fontFamily = FontFamily.Monospace,
                                 maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f),
                             )
+                            Spacer(Modifier.width(8.dp))
+                            IconButton(
+                                onClick = onRefreshNetwork,
+                                modifier = Modifier.size(30.dp),
+                            ) {
+                                Icon(
+                                    imageVector = LucideIcons.RefreshCw,
+                                    contentDescription = "Yenile",
+                                    tint = LucidePalette.TextSecondary,
+                                    modifier = Modifier.size(15.dp),
+                                )
+                            }
                         }
                         Spacer(Modifier.height(12.dp))
                         TransportOptionRow(

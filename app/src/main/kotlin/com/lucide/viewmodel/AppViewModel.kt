@@ -287,8 +287,39 @@ class AppViewModel(private val application: Application) : ViewModel() {
                 _uiState.update { it.copy(messages = messages) }
                 persistCurrent()
             }
-            is ChatEvent.PeerStatusChanged -> Unit
+            is ChatEvent.PeerStatusChanged -> refreshP2pStatus()
             is ChatEvent.Error -> Unit
+        }
+    }
+
+    /** Ayarlar'daki "Yenile": iroh'a ağ değişimini bildirir ve güncel tanıyı UI'a yansıtır. */
+    fun refreshNetwork() {
+        scope.launch {
+            val status = withContext(Dispatchers.IO) {
+                val active = synchronized(nodeLock) { node } ?: return@withContext null
+                runCatching { active.onNetworkChanged() }
+                runCatching { active.p2pStatus() }.getOrNull()
+            }
+            if (status != null) {
+                _uiState.update { state ->
+                    val ready = state.core as? CoreStatus.Ready ?: return@update state
+                    state.copy(core = ready.copy(p2pStatus = status))
+                }
+            }
+        }
+    }
+
+    /** Relay durumu değişince (watcher olayı) p2pStatus metnini günceller. */
+    private suspend fun refreshP2pStatus() {
+        val status = withContext(Dispatchers.IO) {
+            val active = synchronized(nodeLock) { node } ?: return@withContext null
+            runCatching { active.p2pStatus() }.getOrNull()
+        }
+        if (status != null) {
+            _uiState.update { state ->
+                val ready = state.core as? CoreStatus.Ready ?: return@update state
+                state.copy(core = ready.copy(p2pStatus = status))
+            }
         }
     }
 

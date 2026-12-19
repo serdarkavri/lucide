@@ -153,8 +153,10 @@ pub enum ChatEvent {
 ### Faz 4.1 Canlı P2P Semantiği
 - `start`, mnemonic'ten türetilen Ed25519 seed'ini doğrudan `iroh::SecretKey` olarak kullanır; **`iroh::EndpointId` == Lucide `Account ID`** (64 hex). Taşıma modu `RelayOnly` ise `clear_ip_transports()` ile doğrudan UDP adayları kapatılır; `custom_relays` boş değilse `RelayMode::Custom` kullanılır.
 - `send_text`: eşe canlı QUIC bağlantısı açıp imzalı/doldurulmuş çerçeveyi gönderir, `DeliveryAck` okuyana dek bekler (20 sn zaman aşımı). Başarıda 32 hex `msg_id` döner; eş çevrimdışıysa `CoreError::Network` döner ve Kotlin mesajı `QUEUED` durumunda tutar; ack sonrası `DELIVERED` olur.
-- `attach_listener` sonrası olaylar core worker thread'lerinde gelir; Kotlin uygulaması olayları ana dispatcher'a taşımalıdır (AppViewModel bunu yapar).
-- `on_network_changed`: Android `P2PForegroundService` (`ConnectivityManager.NetworkCallback`) Wi-Fi ↔ 4.5G/5G geçişlerinde tetikler; Rust tarafı `Endpoint::network_change()` çağırır.
+- `attach_listener` sonrası olaylar core worker thread'lerinde gelir; Kotlin uygulaması olayları ana dispatcher'a taşımalıdır (AppViewModel bunu yapar). Kurulum anında mevcut relay durumu anında `PeerStatusChanged` olarak döner; sonraki değişimler relay izleme görevinden gelir.
+- `p2p_status()` tek satır tanı döndürür: bağlıysa aktif relay URL'si, değilse kısa hata nedeni (ör. `DirectP2p · relay: https://...` / `RelayOnly · relay yok · <kısa neden>`).
+- `on_network_changed`: Android `P2PForegroundService` (`ConnectivityManager.NetworkCallback`) Wi-Fi ↔ 4.5G/5G geçişlerinde tetikler; Rust tarafı `Endpoint::network_change()` çağırır. Ayarlar'daki "Yenile" butonu aynı yolu kullanır.
+- Android DNS: `/etc/resolv.conf` yoktur; `JNI_OnLoad` → `install_android_jni_context` sistem DNS adlarını JNI üzerinden sağlar, `DnsResolver` Cloudflare/Google DoH yedekleriyle kurulur.
 
 ### Yerel Şifreli Depolama (`v0.4` — Faz 3.2)
 - `LucideNode`, başlatmada mnemonic'ten türetilen 32 baytlık `db_key`'i `Zeroizing<[u8; 32]>` olarak tutar; mnemonic'i saklamaz ve başlatma sonunda bellekten siler.

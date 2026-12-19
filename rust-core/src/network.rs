@@ -21,6 +21,7 @@ use std::time::Duration;
 use iroh::endpoint::presets;
 use iroh::endpoint::{Connection, RecvStream, SendStream};
 use iroh::{Endpoint, EndpointAddr, EndpointId, PublicKey, RelayMap, RelayMode, SecretKey};
+use iroh::Watcher as _;
 use tokio::task::JoinSet;
 
 use crate::ffi::CoreError;
@@ -118,7 +119,20 @@ pub(crate) struct LucideTransport {
     tasks: Mutex<JoinSet<()>>,
     /// Bağlantı kabul görevi bir kez başlatılan eş kimlikleri.
     managed_conns: Mutex<HashSet<PublicKey>>,
+    /// Relay bağlantı tanı görüntüsü (UI + `PeerStatusChanged` olayları için).
+    relay: Mutex<RelaySnapshot>,
     closed: AtomicBool,
+}
+
+/// Relay/DNS bağlantısının anlık tanı görüntüsü.
+#[derive(Debug, Clone, Default)]
+struct RelaySnapshot {
+    /// Ev relay sunucusuna bağlantı kuruldu mu?
+    connected: bool,
+    /// Aktif ev relay URL'si.
+    url: Option<String>,
+    /// Son bağlantı hatası (yoksa `None`).
+    error: Option<String>,
 }
 
 /// FFI katmanının senkron metodları için süreç genelinde tek tokio runtime'ı.
@@ -143,9 +157,23 @@ impl LucideTransport {
         mode: TransportMode,
         custom_relays: &[String],
     ) -> Result<Arc<Self>, CoreError> {
+        // Android'de /etc/resolv.conf yoktur; sistem DNS adları JNI üzerinden
+        // (`install_android_jni_context`) okunur. Yedek olarak Cloudflare ve
+        // Google DoH sunucuları birincil katmana eklenir (iroh'un kendi genel
+        // resolver yedekleri de durur).
+        let resolver = iroh::dns::DnsResolver::builder()
+            .with_system_defaults()
+            .add_nameserver_config(iroh::dns::NameserverConfig::https(
+                "1.1.1.1".parse::<std::net::IpAddr>().expect("static ip"),
+            ))
+            .add_nameserver_config(iroh::dns::NameserverConfig::https(
+                "8.8.8.8".parse::<std::net::IpAddr>().expect("static ip"),
+            ))
+            .build();
         let mut builder = Endpoint::builder(presets::N0)
             .secret_key(signer.clone())
-            .alpns(vec![DM_ALPN.to_vec()]);
+            .alpns(vec![DM_ALPN.to_vec()])
+            .dns_resolver(resolver);
         if !custom_relays.is_empty() {
             let relay_map = RelayMap::try_from_iter(custom_relays.iter().map(String::as_str))
                 .map_err(|error| {
@@ -175,16 +203,28 @@ impl LucideTransport {
             listener: Mutex::new(None),
             tasks: Mutex::new(JoinSet::new()),
             managed_conns: Mutex::new(HashSet::new()),
+            relay: Mutex::new(RelaySnapshot::default()),
             closed: AtomicBool::new(false),
         });
         let acceptor = transport.clone();
         transport.spawn(async move { acceptor.accept_loop().await });
+        let watcher = transport.clone();
+        transport.spawn(async move { watcher.relay_watch_task().await });
         transport
     }
 
     /// Canlı olay dinleyicisini kurar (Kotlin `ChatEventListener`).
+    /// Kurulum anında mevcut relay durumunu `PeerStatusChanged` ile anında
+    /// bildirir; sonraki değişimler relay izleme görevinden gelir.
     pub(crate) fn set_listener(&self, listener: Box<dyn ChatEventListener>) {
-        *self.listener.lock().expect("listener lock poisoned") = Some(Arc::from(listener));
+        self.refresh_relay_snapshot();
+        let snapshot = self.relay.lock().expect("relay lock poisoned").clone();
+        let listener: Arc<dyn ChatEventListener> = Arc::from(listener);
+        listener.on_event(ChatEvent::PeerStatusChanged {
+            peer_id: self.endpoint.id().to_string(),
+            online: snapshot.connected,
+        });
+        *self.listener.lock().expect("listener lock poisoned") = Some(listener);
     }
 
     /// `peer_id` (64 hex Account ID) adresine canlı QUIC üzerinden metin
@@ -292,15 +332,62 @@ impl LucideTransport {
         self.endpoint.close().await;
     }
 
-    /// Ayarlar ekranı için durum satırı (mod + relay).
+    /// Ayarlar ekranı için tek satırlık durum metni: mod + aktif relay URL'si
+    /// veya kısa tanı nedeni.
     pub(crate) fn status(&self) -> String {
+        self.refresh_relay_snapshot();
         let mode = match self.mode {
             TransportMode::DirectP2p => "DirectP2p",
             TransportMode::RelayOnly => "RelayOnly",
         };
-        match self.endpoint.addr().relay_urls().next() {
-            Some(url) => format!("{mode} · relay: {url}"),
-            None => format!("{mode} · relay bağlanıyor"),
+        let snapshot = self.relay.lock().expect("relay lock poisoned").clone();
+        match (&snapshot.url, &snapshot.error) {
+            (Some(url), _) if snapshot.connected => format!("{mode} · relay: {url}"),
+            (Some(url), Some(error)) => format!("{mode} · {url} · {}", short_diagnostic(error)),
+            (_, Some(error)) => format!("{mode} · relay yok · {}", short_diagnostic(error)),
+            _ => format!("{mode} · relay bağlanıyor"),
+        }
+    }
+
+    /// `home_relay_status()` watcher'ını periyodik okur; değişim olursa tanı
+    /// görüntüsünü günceller ve `PeerStatusChanged` üretir.
+    async fn relay_watch_task(self: Arc<Self>) {
+        let mut interval = tokio::time::interval(Duration::from_secs(3));
+        interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+        loop {
+            interval.tick().await;
+            if self.closed.load(Ordering::Acquire) {
+                break;
+            }
+            self.refresh_relay_snapshot();
+        }
+    }
+
+    /// Relay durumunu okur ve değiştiyse tanı görüntüsünü + olayı günceller.
+    fn refresh_relay_snapshot(&self) {
+        let statuses = self.endpoint.home_relay_status().get();
+        let current = match statuses.first() {
+            Some(status) => RelaySnapshot {
+                connected: status.is_connected(),
+                url: Some(status.url().to_string()),
+                error: status.last_error().map(|error| error.to_string()),
+            },
+            None => RelaySnapshot::default(),
+        };
+        let mut snapshot = self.relay.lock().expect("relay lock poisoned");
+        let changed = snapshot.connected != current.connected
+            || snapshot.url != current.url
+            || snapshot.error != current.error;
+        if !changed {
+            return;
+        }
+        *snapshot = current.clone();
+        drop(snapshot);
+        if self.listener.lock().expect("listener lock poisoned").is_some() {
+            self.emit(ChatEvent::PeerStatusChanged {
+                peer_id: self.endpoint.id().to_string(),
+                online: current.connected,
+            });
         }
     }
 
@@ -514,6 +601,15 @@ fn unix_ms() -> u64 {
         .unwrap_or(0)
 }
 
+/// Tek satırlık UI gösterimi için tanı metnini kısaltır (UTF-8 güvenli).
+fn short_diagnostic(error: &str) -> String {
+    let error = error.replace('\n', " ").trim().to_string();
+    match error.char_indices().nth(120) {
+        Some((index, _)) => format!("{}…", &error[..index]),
+        None => error,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -547,6 +643,32 @@ mod tests {
         let events = Arc::new(StdMutex::new(Vec::new()));
         transport.set_listener(Box::new(RecordingListener(events.clone())));
         (transport, events)
+    }
+
+    /// `attach_listener` anında kendi `PeerStatusChanged` durumunu bildirmeli
+    /// ve `status()` tek satır tanı metni döndürmeli.
+    #[tokio::test]
+    async fn attach_listener_emits_immediate_peer_status() {
+        let (transport, events) = test_transport().await;
+        let own = transport.endpoint.id().to_string();
+
+        let guard = events.lock().expect("events");
+        assert!(
+            guard.iter().any(|event| matches!(
+                event,
+                ChatEvent::PeerStatusChanged { peer_id, .. } if *peer_id == own
+            )),
+            "initial PeerStatusChanged must be delivered synchronously"
+        );
+        drop(guard);
+
+        let status = transport.status();
+        assert!(
+            status.starts_with("DirectP2p ·"),
+            "status must carry the transport mode, got: {status}"
+        );
+
+        transport.shutdown().await;
     }
 
     /// Faz 4.1 entegrasyon testi: iki yerel düğüm, gerçek iroh loopback

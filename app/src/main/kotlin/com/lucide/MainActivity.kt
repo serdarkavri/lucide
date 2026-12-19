@@ -88,6 +88,7 @@ class MainActivity : ComponentActivity() {
                         transportMode = state.transportMode,
                         p2pStatus = (state.core as? CoreStatus.Ready)?.p2pStatus,
                         onSelectTransportMode = viewModel::setTransportMode,
+                        onRefreshNetwork = viewModel::refreshNetwork,
                         onRevealSeed = viewModel::revealSeed,
                         onHideSeed = viewModel::hideSeed,
                         onRestore = viewModel::restoreAccount,

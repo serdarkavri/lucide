@@ -279,6 +279,25 @@ object LucideIcons {
             lineTo(21f, 2f)
         }
     }
+
+    val RefreshCw: ImageVector by lazy {
+        strokeIcon("RefreshCw") {
+            moveTo(3f, 12f)
+            arcTo(9f, 9f, 0f, false, true, 12f, 3f)
+            arcTo(9.75f, 9.75f, 0f, false, true, 18.74f, 5.74f)
+            moveTo(21f, 3f)
+            lineTo(21f, 8f)
+            moveTo(21f, 8f)
+            lineTo(16f, 8f)
+            moveTo(21f, 12f)
+            arcTo(9f, 9f, 0f, false, true, 12f, 21f)
+            arcTo(9.75f, 9.75f, 0f, false, true, 5.26f, 18.26f)
+            moveTo(3f, 16f)
+            lineTo(3f, 21f)
+            moveTo(8f, 21f)
+            lineTo(3f, 21f)
+        }
+    }
 }
 
 private fun PathBuilder.circle(cx: Float, cy: Float, r: Float) {
