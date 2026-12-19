@@ -6,6 +6,9 @@ on:
       - main
     tags:
       - "v*"
+    paths-ignore:
+      - "docs/**"
+      - "*.md"
   workflow_dispatch:
     inputs:
       create_release:
@@ -14,7 +17,7 @@ on:
         type: boolean
         default: false
       release_tag:
-        description: "Release tag adı (örn. v0.1.0). Boşsa v0.1.0-run<run_number> kullanılır."
+        description: "Release tag adı (örn. v0.1.0). Boşsa v0.1.<run_number> kullanılır."
         required: false
         type: string
         default: ""
@@ -33,6 +36,8 @@ jobs:
     steps:
       - name: Checkout
         uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
 
       - name: Set up JDK 17
         uses: actions/setup-java@v6
@@ -123,8 +128,10 @@ jobs:
           RELEASE_TAG=""
           if [[ "$GITHUB_REF" == refs/tags/v* ]]; then
             RELEASE_TAG="$GITHUB_REF_NAME"
+          elif [ "$GITHUB_EVENT_NAME" = "push" ]; then
+            RELEASE_TAG="v0.1.${GITHUB_RUN_NUMBER}"
           elif [ "$GITHUB_EVENT_NAME" = "workflow_dispatch" ] && [ "$DISPATCH_CREATE_RELEASE" = "true" ]; then
-            RELEASE_TAG="${INPUT_TAG:-v0.1.0-run${GITHUB_RUN_NUMBER}}"
+            RELEASE_TAG="${INPUT_TAG:-v0.1.${GITHUB_RUN_NUMBER}}"
           fi
 
           if [ -n "$RELEASE_TAG" ]; then
@@ -145,10 +152,12 @@ jobs:
             APK_PATH="dist/lucide-${RELEASE_TAG}.apk"
             echo "release=true" >> "$GITHUB_OUTPUT"
             echo "tag=$RELEASE_TAG" >> "$GITHUB_OUTPUT"
+            echo "title=Lucide ${RELEASE_TAG}" >> "$GITHUB_OUTPUT"
           else
             APK_PATH="dist/lucide-main-${SHORT_SHA}.apk"
             echo "release=false" >> "$GITHUB_OUTPUT"
             echo "tag=" >> "$GITHUB_OUTPUT"
+            echo "title=" >> "$GITHUB_OUTPUT"
           fi
 
           cp "$SOURCE_APK" "$APK_PATH"
@@ -167,12 +176,40 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ steps.apk.outputs.tag }}
+          TITLE: ${{ steps.apk.outputs.title }}
           APK_PATH: ${{ steps.apk.outputs.path }}
         run: |
+          NOTES_FILE="$RUNNER_TEMP/release-notes.md"
+
+          PREV_TAG="$(gh release list --limit 20 --json tagName -q '.[].tagName' 2>/dev/null | grep -vxF "$TAG" | head -n 1 || true)"
+          if [ -n "$PREV_TAG" ]; then
+            git fetch --tags --force origin >/dev/null 2>&1 || true
+          fi
+
+          {
+            echo "## Değişiklikler"
+            echo
+            if [ -n "$PREV_TAG" ] && git rev-parse -q --verify "refs/tags/${PREV_TAG}" >/dev/null 2>&1; then
+              echo "Önceki sürüm: \`${PREV_TAG}\`"
+              echo
+              git log --no-merges --pretty=format:'- %s (%h)' "${PREV_TAG}..HEAD"
+              echo
+            else
+              git log -10 --no-merges --pretty=format:'- %s (%h)'
+              echo
+            fi
+            echo
+            echo "## Kurulum"
+            echo
+            echo "- APK: \`lucide-${TAG}.apk\` (arm64-v8a)"
+          } > "$NOTES_FILE"
+          cat "$NOTES_FILE"
+
           if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release edit "$TAG" --title "$TITLE" --notes-file "$NOTES_FILE"
             gh release upload "$TAG" "$APK_PATH" --clobber
           elif git ls-remote --exit-code --tags origin "refs/tags/$TAG" >/dev/null 2>&1; then
-            gh release create "$TAG" "$APK_PATH" --title "Lucide $TAG" --generate-notes
+            gh release create "$TAG" "$APK_PATH" --title "$TITLE" --notes-file "$NOTES_FILE"
           else
-            gh release create "$TAG" "$APK_PATH" --title "Lucide $TAG" --generate-notes --target "$GITHUB_SHA"
+            gh release create "$TAG" "$APK_PATH" --title "$TITLE" --notes-file "$NOTES_FILE" --target "$GITHUB_SHA"
           fi
