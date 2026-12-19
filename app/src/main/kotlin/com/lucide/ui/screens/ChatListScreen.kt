@@ -1,6 +1,5 @@
 package com.lucide.ui.screens
 
-import android.widget.Toast
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -43,7 +42,6 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
-import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
@@ -59,6 +57,10 @@ import com.lucide.ui.theme.LucidePalette
 import com.lucide.viewmodel.AppUiState
 import com.lucide.viewmodel.CoreStatus
 import com.lucide.viewmodel.visibleChats
+import java.text.SimpleDateFormat
+import java.util.Calendar
+import java.util.Date
+import java.util.Locale
 
 @Composable
 fun ChatListScreen(
@@ -71,8 +73,8 @@ fun ChatListScreen(
     onCreateChat: (ChatKind, String) -> Unit,
     onOpenSettings: () -> Unit,
     onRetryCore: () -> Unit,
+    onOpenChat: (String) -> Unit,
 ) {
-    val context = LocalContext.current
     val filtered = remember(state.chats, state.query, state.folder) { state.visibleChats() }
 
     Box(
@@ -215,13 +217,7 @@ fun ChatListScreen(
                                 items(filtered, key = { it.id }) { chat ->
                                     ChatRow(
                                         chat = chat,
-                                        onClick = {
-                                            Toast.makeText(
-                                                context,
-                                                "${chat.title}: Mesajlaşma Faz 2.2'de gelecek.",
-                                                Toast.LENGTH_SHORT,
-                                            ).show()
-                                        },
+                                        onClick = { onOpenChat(chat.id) },
                                     )
                                 }
                             }
@@ -357,14 +353,25 @@ private fun ChatRow(chat: Chat, onClick: () -> Unit) {
             }
             Spacer(Modifier.width(12.dp))
             Column(modifier = Modifier.weight(1f)) {
-                Text(
-                    text = chat.title,
-                    color = LucidePalette.TextPrimary,
-                    fontSize = 15.sp,
-                    fontWeight = FontWeight.SemiBold,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text(
+                        text = chat.title,
+                        color = LucidePalette.TextPrimary,
+                        fontSize = 15.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f),
+                    )
+                    chat.lastMessageAt?.let { timestamp ->
+                        Spacer(Modifier.width(8.dp))
+                        Text(
+                            text = formatChatTime(timestamp),
+                            color = LucidePalette.TextSecondary,
+                            fontSize = 11.sp,
+                        )
+                    }
+                }
                 Spacer(Modifier.height(3.dp))
                 Text(
                     text = chatSubtitle(chat),
@@ -628,9 +635,22 @@ private fun chatIcon(kind: ChatKind): ImageVector = when (kind) {
     ChatKind.CHANNEL -> LucideIcons.Megaphone
 }
 
-private fun chatSubtitle(chat: Chat): String = when (chat.kind) {
-    ChatKind.SAVED -> "Kendi Account ID'nize kayıtlı notlar"
-    ChatKind.CONTACT -> "Kişi · Account ID ile eklendi"
-    ChatKind.GROUP -> "Grup · henüz mesaj yok"
-    ChatKind.CHANNEL -> "Kanal · henüz mesaj yok"
+private fun chatSubtitle(chat: Chat): String {
+    val last = chat.lastMessage
+    if (!last.isNullOrBlank()) return last
+    return when (chat.kind) {
+        ChatKind.SAVED -> "Kendi Account ID'nize kayıtlı notlar"
+        ChatKind.CONTACT -> "Kişi · Account ID ile eklendi"
+        ChatKind.GROUP -> "Grup · henüz mesaj yok"
+        ChatKind.CHANNEL -> "Kanal · henüz mesaj yok"
+    }
+}
+
+private fun formatChatTime(timestampMs: Long): String {
+    val now = Calendar.getInstance()
+    val then = Calendar.getInstance().apply { timeInMillis = timestampMs }
+    val sameDay = now.get(Calendar.YEAR) == then.get(Calendar.YEAR) &&
+        now.get(Calendar.DAY_OF_YEAR) == then.get(Calendar.DAY_OF_YEAR)
+    val pattern = if (sameDay) "HH:mm" else "dd.MM.yy"
+    return SimpleDateFormat(pattern, Locale.getDefault()).format(Date(timestampMs))
 }

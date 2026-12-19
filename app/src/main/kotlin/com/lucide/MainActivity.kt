@@ -16,6 +16,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
@@ -24,12 +25,15 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
+import com.lucide.data.LocalChatStore
 import com.lucide.ui.screens.ChatListScreen
+import com.lucide.ui.screens.ChatScreen
 import com.lucide.ui.screens.OnboardingScreen
 import com.lucide.ui.screens.SettingsScreen
 import com.lucide.ui.theme.LucidePalette
 import com.lucide.ui.theme.LucideTheme
 import com.lucide.viewmodel.AppViewModel
+import com.lucide.viewmodel.CoreStatus
 
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -64,6 +68,28 @@ class MainActivity : ComponentActivity() {
                         onShowOnboarding = viewModel::reopenOnboarding,
                         onRetryCore = viewModel::retryCore,
                     )
+                    state.activeChatId != null -> {
+                        val chat = state.chats.firstOrNull { it.id == state.activeChatId }
+                        if (chat != null) {
+                            val ownSenderId = (state.core as? CoreStatus.Ready)?.accountId
+                                ?: LocalChatStore.LOCAL_SENDER_ID
+                            ChatScreen(
+                                chat = chat,
+                                messages = state.messages.filter { it.chatId == chat.id },
+                                ownSenderId = ownSenderId,
+                                onBack = viewModel::closeChat,
+                                onSend = { body, replyToId -> viewModel.sendMessage(chat.id, body, replyToId) },
+                                onTogglePin = viewModel::togglePin,
+                                onToggleReaction = viewModel::toggleReaction,
+                                onSetTtl = { ttlSec -> viewModel.setChatTtl(chat.id, ttlSec) },
+                                onDelete = viewModel::deleteMessage,
+                                onPurgeExpired = viewModel::purgeExpiredMessages,
+                            )
+                        } else {
+                            LaunchedEffect(state.activeChatId) { viewModel.closeChat() }
+                            LoadingScreen()
+                        }
+                    }
                     else -> ChatListScreen(
                         state = state,
                         onQueryChange = viewModel::onQueryChange,
@@ -74,6 +100,7 @@ class MainActivity : ComponentActivity() {
                         onCreateChat = viewModel::createChat,
                         onOpenSettings = viewModel::openSettings,
                         onRetryCore = viewModel::retryCore,
+                        onOpenChat = viewModel::openChat,
                     )
                 }
             }

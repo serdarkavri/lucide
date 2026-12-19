@@ -1,0 +1,797 @@
+package com.lucide.ui.screens
+
+import android.widget.Toast
+import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.OutlinedTextFieldDefaults
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import com.lucide.data.Chat
+import com.lucide.data.ChatKind
+import com.lucide.data.LocalChatStore
+import com.lucide.data.LocalMessage
+import com.lucide.data.MessageStatus
+import com.lucide.ui.theme.LucideIcons
+import com.lucide.ui.theme.LucidePalette
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+import java.text.SimpleDateFormat
+import java.util.Calendar
+import java.util.Date
+import java.util.Locale
+
+private val OutgoingBubble = Color(0xFF123A29)
+private val OutgoingBubbleBorder = Color(0xFF1F5C43)
+private val OutgoingQuote = Color(0xFF0C2A1D)
+private val QuickReactions = listOf("👍", "❤️", "😂", "😮", "😢", "🔥")
+
+/**
+ * Faz 2.2 gercek sohbet ekrani: kalici mesajlar, yanit, sabitlenmis mesaj bandi,
+ * emoji tepkileri, TTL secici ve mesaj aksiyon menusu. Sahte mesaj gostermez.
+ */
+@Composable
+fun ChatScreen(
+    chat: Chat,
+    messages: List<LocalMessage>,
+    ownSenderId: String,
+    onBack: () -> Unit,
+    onSend: (String, String?) -> Unit,
+    onTogglePin: (String) -> Unit,
+    onToggleReaction: (String, String) -> Unit,
+    onSetTtl: (Int) -> Unit,
+    onDelete: (String) -> Unit,
+    onPurgeExpired: () -> Unit,
+) {
+    BackHandler(onBack = onBack)
+    val context = LocalContext.current
+    val sorted = remember(messages) { messages.sortedBy { it.timestampMs } }
+    val byId = remember(messages) { messages.associateBy { it.id } }
+    val pinned = remember(sorted) { sorted.lastOrNull { it.pinned } }
+    val listState = rememberLazyListState()
+    val scope = rememberCoroutineScope()
+
+    var input by remember(chat.id) { mutableStateOf("") }
+    var replyTarget by remember(chat.id) { mutableStateOf<LocalMessage?>(null) }
+    var actionTarget by remember(chat.id) { mutableStateOf<LocalMessage?>(null) }
+    var ttlMenuOpen by remember(chat.id) { mutableStateOf(false) }
+
+    // Suresi dolan mesajlari sohbet acikken de otomatik temizle (ViewModel yalniz degisince yazar).
+    LaunchedEffect(chat.id) {
+        while (true) {
+            onPurgeExpired()
+            delay(1000L)
+        }
+    }
+
+    val lastMessageId = sorted.lastOrNull()?.id
+    LaunchedEffect(chat.id, lastMessageId) {
+        if (sorted.isNotEmpty()) {
+            listState.animateScrollToItem(sorted.lastIndex)
+        }
+    }
+
+    Surface(modifier = Modifier.fillMaxSize(), color = LucidePalette.Background) {
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(LucidePalette.Background)
+                .statusBarsPadding(),
+        ) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(start = 4.dp, end = 10.dp, top = 4.dp, bottom = 4.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                IconButton(onClick = onBack) {
+                    Icon(
+                        imageVector = LucideIcons.ArrowLeft,
+                        contentDescription = "Geri",
+                        tint = LucidePalette.TextPrimary,
+                    )
+                }
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = chat.title,
+                        color = LucidePalette.TextPrimary,
+                        fontSize = 17.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    Text(
+                        text = chatKindLabel(chat.kind),
+                        color = LucidePalette.TextSecondary,
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.Medium,
+                    )
+                }
+                Spacer(Modifier.width(8.dp))
+                Box {
+                    val ttlActive = chat.ttlSec > 0
+                    Surface(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(50))
+                            .clickable { ttlMenuOpen = true },
+                        color = if (ttlActive) LucidePalette.Accent.copy(alpha = 0.16f) else LucidePalette.SurfaceVariant,
+                        shape = RoundedCornerShape(50),
+                        border = BorderStroke(1.dp, if (ttlActive) LucidePalette.Accent else LucidePalette.Outline),
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Icon(
+                                imageVector = LucideIcons.Clock,
+                                contentDescription = "Süreli mesaj",
+                                tint = if (ttlActive) LucidePalette.Accent else LucidePalette.TextSecondary,
+                                modifier = Modifier.size(14.dp),
+                            )
+                            Spacer(Modifier.width(5.dp))
+                            Text(
+                                text = "TTL: ${ttlLabel(chat.ttlSec)}",
+                                color = if (ttlActive) LucidePalette.Accent else LucidePalette.TextPrimary,
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.SemiBold,
+                            )
+                            Spacer(Modifier.width(3.dp))
+                            Icon(
+                                imageVector = LucideIcons.ChevronDown,
+                                contentDescription = null,
+                                tint = if (ttlActive) LucidePalette.Accent else LucidePalette.TextSecondary,
+                                modifier = Modifier.size(13.dp),
+                            )
+                        }
+                    }
+                    DropdownMenu(
+                        expanded = ttlMenuOpen,
+                        onDismissRequest = { ttlMenuOpen = false },
+                    ) {
+                        LocalChatStore.TTL_OPTIONS.forEach { (seconds, label) ->
+                            val selected = chat.ttlSec == seconds
+                            DropdownMenuItem(
+                                text = {
+                                    Text(
+                                        text = "TTL: $label",
+                                        color = if (selected) LucidePalette.Accent else LucidePalette.TextPrimary,
+                                        fontSize = 13.sp,
+                                        fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
+                                    )
+                                },
+                                onClick = {
+                                    onSetTtl(seconds)
+                                    ttlMenuOpen = false
+                                },
+                            )
+                        }
+                    }
+                }
+            }
+
+            if (pinned != null) {
+                Surface(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 12.dp, vertical = 4.dp)
+                        .clip(RoundedCornerShape(10.dp))
+                        .clickable {
+                            val index = sorted.indexOfFirst { it.id == pinned.id }
+                            if (index >= 0) {
+                                scope.launch { listState.animateScrollToItem(index) }
+                            }
+                        },
+                    color = LucidePalette.SurfaceVariant,
+                    shape = RoundedCornerShape(10.dp),
+                    border = BorderStroke(1.dp, LucidePalette.Outline),
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Icon(
+                            imageVector = LucideIcons.Pin,
+                            contentDescription = "Sabitlenmiş mesaj",
+                            tint = LucidePalette.Accent,
+                            modifier = Modifier.size(14.dp),
+                        )
+                        Spacer(Modifier.width(9.dp))
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = "SABİTLENMİŞ MESAJ",
+                                color = LucidePalette.Accent,
+                                fontSize = 9.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                letterSpacing = 0.8.sp,
+                            )
+                            Text(
+                                text = pinned.body,
+                                color = LucidePalette.TextPrimary,
+                                fontSize = 12.sp,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                    }
+                }
+            }
+
+            Box(
+                modifier = Modifier
+                    .weight(1f)
+                    .fillMaxWidth(),
+            ) {
+                if (sorted.isEmpty()) {
+                    EmptyChatState(
+                        chat = chat,
+                        modifier = Modifier.align(Alignment.Center),
+                    )
+                } else {
+                    LazyColumn(
+                        state = listState,
+                        modifier = Modifier.fillMaxSize(),
+                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        items(sorted, key = { it.id }) { message ->
+                            MessageBubble(
+                                message = message,
+                                repliedMessage = message.replyToId?.let { byId[it] },
+                                ownSenderId = ownSenderId,
+                                onLongPress = { actionTarget = message },
+                                onToggleReaction = { emoji -> onToggleReaction(message.id, emoji) },
+                            )
+                        }
+                    }
+                }
+            }
+
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .background(LucidePalette.Surface)
+                    .navigationBarsPadding()
+                    .imePadding(),
+            ) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(1.dp)
+                        .background(LucidePalette.Outline),
+                )
+
+                val reply = replyTarget
+                if (reply != null) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(start = 12.dp, end = 12.dp, top = 8.dp)
+                            .clip(RoundedCornerShape(10.dp))
+                            .background(LucidePalette.SurfaceVariant)
+                            .padding(start = 10.dp, top = 8.dp, bottom = 8.dp, end = 6.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Icon(
+                            imageVector = LucideIcons.Reply,
+                            contentDescription = null,
+                            tint = LucidePalette.Accent,
+                            modifier = Modifier.size(16.dp),
+                        )
+                        Spacer(Modifier.width(8.dp))
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = "YANIT",
+                                color = LucidePalette.Accent,
+                                fontSize = 9.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                letterSpacing = 0.8.sp,
+                            )
+                            Text(
+                                text = reply.body,
+                                color = LucidePalette.TextPrimary,
+                                fontSize = 12.sp,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                        Box(
+                            modifier = Modifier
+                                .size(26.dp)
+                                .clip(CircleShape)
+                                .clickable { replyTarget = null },
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Icon(
+                                imageVector = LucideIcons.X,
+                                contentDescription = "Yanıtı iptal et",
+                                tint = LucidePalette.TextSecondary,
+                                modifier = Modifier.size(15.dp),
+                            )
+                        }
+                    }
+                }
+
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 10.dp, vertical = 8.dp),
+                    verticalAlignment = Alignment.Bottom,
+                ) {
+                    OutlinedTextField(
+                        value = input,
+                        onValueChange = { input = it },
+                        modifier = Modifier.weight(1f),
+                        placeholder = {
+                            Text(
+                                text = "Mesaj yaz…",
+                                color = LucidePalette.TextSecondary,
+                                fontSize = 14.sp,
+                            )
+                        },
+                        maxLines = 4,
+                        shape = RoundedCornerShape(22.dp),
+                        textStyle = TextStyle(
+                            color = LucidePalette.TextPrimary,
+                            fontSize = 14.sp,
+                        ),
+                        colors = OutlinedTextFieldDefaults.colors(
+                            focusedTextColor = LucidePalette.TextPrimary,
+                            unfocusedTextColor = LucidePalette.TextPrimary,
+                            cursorColor = LucidePalette.Accent,
+                            focusedBorderColor = LucidePalette.Accent,
+                            unfocusedBorderColor = LucidePalette.Outline,
+                            focusedContainerColor = LucidePalette.Background,
+                            unfocusedContainerColor = LucidePalette.Background,
+                        ),
+                    )
+                    Spacer(Modifier.width(8.dp))
+                    val canSend = input.isNotBlank()
+                    Box(
+                        modifier = Modifier
+                            .size(46.dp)
+                            .clip(CircleShape)
+                            .background(if (canSend) LucidePalette.Accent else LucidePalette.SurfaceVariant)
+                            .clickable(enabled = canSend) {
+                                val replyToId = replyTarget?.id
+                                onSend(input.trim(), replyToId)
+                                input = ""
+                                replyTarget = null
+                            },
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Icon(
+                            imageVector = LucideIcons.Send,
+                            contentDescription = "Gönder",
+                            tint = if (canSend) LucidePalette.OnAccent else LucidePalette.TextSecondary,
+                            modifier = Modifier.size(20.dp),
+                        )
+                    }
+                }
+            }
+        }
+    }
+
+    val target = actionTarget
+    if (target != null) {
+        AlertDialog(
+            onDismissRequest = { actionTarget = null },
+            containerColor = LucidePalette.Surface,
+            titleContentColor = LucidePalette.TextPrimary,
+            textContentColor = LucidePalette.TextPrimary,
+            shape = RoundedCornerShape(20.dp),
+            title = {
+                Text(
+                    text = "Mesaj",
+                    color = LucidePalette.TextPrimary,
+                    fontSize = 16.sp,
+                    fontWeight = FontWeight.SemiBold,
+                )
+            },
+            text = {
+                Column(modifier = Modifier.fillMaxWidth()) {
+                    Text(
+                        text = target.body,
+                        color = LucidePalette.TextSecondary,
+                        fontSize = 13.sp,
+                        lineHeight = 18.sp,
+                        maxLines = 3,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    Spacer(Modifier.height(12.dp))
+                    Text(
+                        text = "TEPKİ EKLE",
+                        color = LucidePalette.TextSecondary,
+                        fontSize = 10.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        letterSpacing = 1.sp,
+                    )
+                    Spacer(Modifier.height(6.dp))
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        QuickReactions.forEach { emoji ->
+                            val mine = target.reactions[emoji]?.contains(ownSenderId) == true
+                            Box(
+                                modifier = Modifier
+                                    .size(36.dp)
+                                    .clip(CircleShape)
+                                    .background(
+                                        if (mine) LucidePalette.Accent.copy(alpha = 0.22f) else LucidePalette.SurfaceVariant,
+                                    )
+                                    .clickable {
+                                        onToggleReaction(target.id, emoji)
+                                        actionTarget = null
+                                    },
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                Text(text = emoji, fontSize = 17.sp)
+                            }
+                        }
+                    }
+                    Spacer(Modifier.height(10.dp))
+                    ActionDialogRow(
+                        icon = LucideIcons.Reply,
+                        label = "Yanıtla",
+                        onClick = {
+                            replyTarget = target
+                            actionTarget = null
+                        },
+                    )
+                    ActionDialogRow(
+                        icon = LucideIcons.Pin,
+                        label = if (target.pinned) "Sabitlemeyi Kaldır" else "Sabitle",
+                        onClick = {
+                            onTogglePin(target.id)
+                            actionTarget = null
+                        },
+                    )
+                    ActionDialogRow(
+                        icon = LucideIcons.Copy,
+                        label = "Kopyala",
+                        onClick = {
+                            copyToClipboard(context, "Lucide mesajı", target.body)
+                            Toast.makeText(context, "Mesaj kopyalandı", Toast.LENGTH_SHORT).show()
+                            actionTarget = null
+                        },
+                    )
+                    ActionDialogRow(
+                        icon = LucideIcons.Trash,
+                        label = "Sil",
+                        tint = LucidePalette.Error,
+                        onClick = {
+                            if (replyTarget?.id == target.id) replyTarget = null
+                            onDelete(target.id)
+                            actionTarget = null
+                        },
+                    )
+                }
+            },
+            confirmButton = {},
+            dismissButton = {
+                TextButton(onClick = { actionTarget = null }) {
+                    Text(text = "Vazgeç", color = LucidePalette.TextSecondary)
+                }
+            },
+        )
+    }
+}
+
+@OptIn(ExperimentalFoundationApi::class)
+@Composable
+private fun MessageBubble(
+    message: LocalMessage,
+    repliedMessage: LocalMessage?,
+    ownSenderId: String,
+    onLongPress: () -> Unit,
+    onToggleReaction: (String) -> Unit,
+) {
+    val outgoing = message.senderId == ownSenderId
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = if (outgoing) Arrangement.End else Arrangement.Start,
+    ) {
+        Column(
+            modifier = Modifier.widthIn(max = 300.dp),
+            horizontalAlignment = if (outgoing) Alignment.End else Alignment.Start,
+        ) {
+            Surface(
+                modifier = Modifier
+                    .clip(
+                        RoundedCornerShape(
+                            topStart = 16.dp,
+                            topEnd = 16.dp,
+                            bottomStart = if (outgoing) 16.dp else 4.dp,
+                            bottomEnd = if (outgoing) 4.dp else 16.dp,
+                        ),
+                    )
+                    .combinedClickable(
+                        onClick = {},
+                        onLongClick = onLongPress,
+                    ),
+                color = if (outgoing) OutgoingBubble else LucidePalette.Surface,
+                shape = RoundedCornerShape(
+                    topStart = 16.dp,
+                    topEnd = 16.dp,
+                    bottomStart = if (outgoing) 16.dp else 4.dp,
+                    bottomEnd = if (outgoing) 4.dp else 16.dp,
+                ),
+                border = BorderStroke(1.dp, if (outgoing) OutgoingBubbleBorder else LucidePalette.Outline),
+            ) {
+                Column(modifier = Modifier.padding(horizontal = 11.dp, vertical = 8.dp)) {
+                    if (message.replyToId != null) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(8.dp))
+                                .background(if (outgoing) OutgoingQuote else LucidePalette.SurfaceVariant)
+                                .padding(horizontal = 8.dp, vertical = 6.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .width(3.dp)
+                                    .height(28.dp)
+                                    .clip(RoundedCornerShape(2.dp))
+                                    .background(LucidePalette.Accent),
+                            )
+                            Spacer(Modifier.width(8.dp))
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = "YANIT",
+                                    color = LucidePalette.Accent,
+                                    fontSize = 9.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    letterSpacing = 0.8.sp,
+                                )
+                                Spacer(Modifier.height(2.dp))
+                                Text(
+                                    text = repliedMessage?.body ?: "Silinmiş mesaj",
+                                    color = if (repliedMessage != null) LucidePalette.TextPrimary else LucidePalette.TextSecondary,
+                                    fontSize = 12.sp,
+                                    maxLines = 2,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            }
+                        }
+                        Spacer(Modifier.height(6.dp))
+                    }
+                    Text(
+                        text = message.body,
+                        color = LucidePalette.TextPrimary,
+                        fontSize = 14.sp,
+                        lineHeight = 20.sp,
+                    )
+                    Spacer(Modifier.height(4.dp))
+                    Row(
+                        modifier = Modifier.align(Alignment.End),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        if (message.pinned) {
+                            Icon(
+                                imageVector = LucideIcons.Pin,
+                                contentDescription = "Sabitlendi",
+                                tint = LucidePalette.Accent,
+                                modifier = Modifier.size(11.dp),
+                            )
+                            Spacer(Modifier.width(4.dp))
+                        }
+                        if (message.ttlSec > 0) {
+                            Icon(
+                                imageVector = LucideIcons.Clock,
+                                contentDescription = "Süreli mesaj",
+                                tint = LucidePalette.Accent,
+                                modifier = Modifier.size(11.dp),
+                            )
+                            Spacer(Modifier.width(2.dp))
+                            Text(
+                                text = ttlLabel(message.ttlSec),
+                                color = LucidePalette.Accent,
+                                fontSize = 10.sp,
+                                fontWeight = FontWeight.SemiBold,
+                            )
+                            Spacer(Modifier.width(6.dp))
+                        }
+                        Text(
+                            text = formatMessageTime(message.timestampMs),
+                            color = LucidePalette.TextSecondary,
+                            fontSize = 10.sp,
+                        )
+                        if (outgoing) {
+                            Spacer(Modifier.width(4.dp))
+                            val saved = message.status == MessageStatus.LOCAL_SAVED
+                            Icon(
+                                imageVector = if (saved) LucideIcons.Check else LucideIcons.Clock,
+                                contentDescription = if (saved) "Yerel kayıtlı" else "Kuyrukta",
+                                tint = if (saved) LucidePalette.Accent else LucidePalette.TextSecondary,
+                                modifier = Modifier.size(12.dp),
+                            )
+                        }
+                    }
+                }
+            }
+
+            if (message.reactions.isNotEmpty()) {
+                Spacer(Modifier.height(4.dp))
+                Row(
+                    modifier = Modifier.horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                ) {
+                    message.reactions.forEach { (emoji, senders) ->
+                        val mine = ownSenderId in senders
+                        Surface(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(50))
+                                .clickable { onToggleReaction(emoji) },
+                            color = if (mine) LucidePalette.Accent.copy(alpha = 0.18f) else LucidePalette.SurfaceVariant,
+                            shape = RoundedCornerShape(50),
+                            border = BorderStroke(1.dp, if (mine) LucidePalette.Accent else LucidePalette.Outline),
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Text(text = emoji, fontSize = 12.sp)
+                                Spacer(Modifier.width(4.dp))
+                                Text(
+                                    text = senders.size.toString(),
+                                    color = if (mine) LucidePalette.Accent else LucidePalette.TextSecondary,
+                                    fontSize = 11.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun ActionDialogRow(
+    icon: ImageVector,
+    label: String,
+    tint: Color = LucidePalette.TextPrimary,
+    onClick: () -> Unit,
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(10.dp))
+            .clickable(onClick = onClick)
+            .padding(horizontal = 6.dp, vertical = 10.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Icon(
+            imageVector = icon,
+            contentDescription = null,
+            tint = tint,
+            modifier = Modifier.size(18.dp),
+        )
+        Spacer(Modifier.width(10.dp))
+        Text(
+            text = label,
+            color = tint,
+            fontSize = 14.sp,
+            fontWeight = FontWeight.Medium,
+        )
+    }
+}
+
+@Composable
+private fun EmptyChatState(chat: Chat, modifier: Modifier = Modifier) {
+    Column(
+        modifier = modifier
+            .fillMaxWidth()
+            .padding(32.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+    ) {
+        Box(
+            modifier = Modifier
+                .size(56.dp)
+                .clip(CircleShape)
+                .background(LucidePalette.Surface),
+            contentAlignment = Alignment.Center,
+        ) {
+            Icon(
+                imageVector = if (chat.kind == ChatKind.SAVED) LucideIcons.Bookmark else LucideIcons.Lock,
+                contentDescription = null,
+                tint = LucidePalette.TextSecondary,
+                modifier = Modifier.size(24.dp),
+            )
+        }
+        Spacer(Modifier.height(12.dp))
+        Text(
+            text = if (chat.kind == ChatKind.SAVED) "Henüz kayıtlı mesaj yok" else "Henüz mesaj yok",
+            color = LucidePalette.TextPrimary,
+            fontSize = 15.sp,
+            fontWeight = FontWeight.SemiBold,
+        )
+        Spacer(Modifier.height(4.dp))
+        Text(
+            text = if (chat.kind == ChatKind.SAVED) {
+                "Kendinize not bırakmak için ilk mesajı yazın."
+            } else {
+                "İlk mesajı yazın; iletim kuyruğa alınır."
+            },
+            color = LucidePalette.TextSecondary,
+            fontSize = 12.sp,
+            lineHeight = 17.sp,
+            textAlign = TextAlign.Center,
+        )
+    }
+}
+
+private fun chatKindLabel(kind: ChatKind): String = when (kind) {
+    ChatKind.SAVED -> "Kayıtlı Mesajlar"
+    ChatKind.CONTACT -> "Kişi"
+    ChatKind.GROUP -> "Grup"
+    ChatKind.CHANNEL -> "Kanal"
+}
+
+private fun ttlLabel(ttlSec: Int): String =
+    LocalChatStore.TTL_OPTIONS.firstOrNull { it.first == ttlSec }?.second ?: "${ttlSec}sn"
+
+private fun formatMessageTime(timestampMs: Long): String {
+    val now = Calendar.getInstance()
+    val then = Calendar.getInstance().apply { timeInMillis = timestampMs }
+    val sameDay = now.get(Calendar.YEAR) == then.get(Calendar.YEAR) &&
+        now.get(Calendar.DAY_OF_YEAR) == then.get(Calendar.DAY_OF_YEAR)
+    val pattern = if (sameDay) "HH:mm" else "dd.MM HH:mm"
+    return SimpleDateFormat(pattern, Locale.getDefault()).format(Date(timestampMs))
+}

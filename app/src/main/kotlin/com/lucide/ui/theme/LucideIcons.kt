@@ -159,6 +159,94 @@ object LucideIcons {
             lineTo(9f, 18f)
         }
     }
+
+    val ChevronDown: ImageVector by lazy {
+        strokeIcon("ChevronDown") {
+            moveTo(6f, 9f)
+            lineTo(12f, 15f)
+            lineTo(18f, 9f)
+        }
+    }
+
+    val Send: ImageVector by lazy {
+        strokeIcon("Send") {
+            moveTo(22f, 2f)
+            lineTo(11f, 13f)
+            moveTo(22f, 2f)
+            lineTo(15f, 22f)
+            lineTo(11f, 13f)
+            lineTo(2f, 9f)
+            close()
+        }
+    }
+
+    val Reply: ImageVector by lazy {
+        strokeIcon("Reply") {
+            moveTo(9f, 14f)
+            lineTo(4f, 9f)
+            lineTo(9f, 4f)
+            moveTo(4f, 9f)
+            lineTo(14f, 9f)
+            lineTo(20f, 15f)
+            lineTo(20f, 20f)
+        }
+    }
+
+    val Pin: ImageVector by lazy {
+        strokeIcon("Pin") {
+            moveTo(12f, 17f)
+            lineTo(12f, 22f)
+            moveTo(5f, 17f)
+            lineTo(19f, 17f)
+            lineTo(17f, 13f)
+            lineTo(17f, 7f)
+            lineTo(19f, 5f)
+            lineTo(5f, 5f)
+            lineTo(7f, 7f)
+            lineTo(7f, 13f)
+            close()
+        }
+    }
+
+    val Smile: ImageVector by lazy {
+        strokeIcon("Smile") {
+            circle(12f, 12f, 9f)
+            circle(9f, 9.5f, 1f)
+            circle(15f, 9.5f, 1f)
+            moveTo(8f, 14f)
+            lineTo(9.5f, 16f)
+            lineTo(14.5f, 16f)
+            lineTo(16f, 14f)
+        }
+    }
+
+    val Trash: ImageVector by lazy {
+        strokeIcon("Trash") {
+            moveTo(4f, 7f)
+            lineTo(20f, 7f)
+            moveTo(9f, 7f)
+            lineTo(9f, 4f)
+            lineTo(15f, 4f)
+            lineTo(15f, 7f)
+            moveTo(6f, 7f)
+            lineTo(7f, 20f)
+            lineTo(17f, 20f)
+            lineTo(18f, 7f)
+            moveTo(10f, 11f)
+            lineTo(10f, 16f)
+            moveTo(14f, 11f)
+            lineTo(14f, 16f)
+        }
+    }
+
+    val Clock: ImageVector by lazy {
+        strokeIcon("Clock") {
+            circle(12f, 12f, 9f)
+            moveTo(12f, 7f)
+            lineTo(12f, 12f)
+            lineTo(15.5f, 14f)
+        }
+    }
 }
 
 private fun PathBuilder.circle(cx: Float, cy: Float, r: Float) {

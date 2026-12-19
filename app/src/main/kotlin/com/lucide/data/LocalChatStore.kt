@@ -20,6 +20,29 @@ enum class ChatFolder {
     CHANNELS,
 }
 
+/** Yerel mesajin iletim durumu (P2P ag katmani Faz 4'te baglanacak). */
+enum class MessageStatus {
+    LOCAL_SAVED,
+    QUEUED,
+}
+
+/** Faz 2.2 yerel mesaj kaydi (Faz 3'te Rust SQLCipher'a tasinacak). */
+data class LocalMessage(
+    val id: String,
+    val chatId: String,
+    val senderId: String,
+    val body: String,
+    val timestampMs: Long,
+    val replyToId: String? = null,
+    val pinned: Boolean = false,
+    val reactions: Map<String, List<String>> = emptyMap(),
+    val ttlSec: Int = 0,
+    val expiresAtMs: Long? = null,
+    val status: MessageStatus = MessageStatus.LOCAL_SAVED,
+) {
+    fun isExpired(nowMs: Long): Boolean = expiresAtMs != null && expiresAtMs <= nowMs
+}
+
 /** Faz 2.1 yerel sohbet kaydi (Faz 3'te Rust SQLCipher'a tasinacak). */
 data class Chat(
     val id: String,
@@ -28,16 +51,20 @@ data class Chat(
     val accountId: String? = null,
     val createdAt: Long = System.currentTimeMillis(),
     val lastMessage: String? = null,
+    val lastMessageAt: Long? = null,
+    val ttlSec: Int = 0,
 )
 
 data class LocalState(
     val onboardingSeen: Boolean = false,
     val chats: List<Chat> = emptyList(),
+    val messages: List<LocalMessage> = emptyList(),
 )
 
 /**
  * Cihaz ici kalici JSON depolama: filesDir/lucide_local_state.json.
- * Sahte sohbet uretmez; yalnizca kullanici girdilerini ve Kayitli Mesajlar'i tutar.
+ * Sahte sohbet veya sahte mesaj uretmez; yalnizca kullanici girdilerini,
+ * Kayitli Mesajlar'i ve süreli mesaj temizligini yonetir.
  */
 class LocalChatStore(filesDir: File) {
     private val stateFile = File(filesDir, STATE_FILE)
@@ -60,6 +87,8 @@ class LocalChatStore(filesDir: File) {
                     }.getOrNull() ?: continue
                     val accountId = item.optString("accountId").takeIf { it.isNotBlank() }
                     val lastMessage = item.optString("lastMessage").takeIf { it.isNotBlank() }
+                    val lastMessageAt = item.optLong("lastMessageAt", 0L).takeIf { it > 0L }
+                    val ttlSec = item.optInt("ttlSec", 0).coerceAtLeast(0)
                     add(
                         Chat(
                             id = id,
@@ -68,6 +97,58 @@ class LocalChatStore(filesDir: File) {
                             accountId = accountId,
                             createdAt = item.optLong("createdAt", System.currentTimeMillis()),
                             lastMessage = lastMessage,
+                            lastMessageAt = lastMessageAt,
+                            ttlSec = ttlSec,
+                        )
+                    )
+                }
+            }
+            val messagesJson = root.optJSONArray(KEY_MESSAGES) ?: JSONArray()
+            val messages = buildList {
+                for (index in 0 until messagesJson.length()) {
+                    val item = messagesJson.optJSONObject(index) ?: continue
+                    val id = item.optString("id").trim()
+                    val chatId = item.optString("chatId").trim()
+                    val body = item.optString("body")
+                    if (id.isEmpty() || chatId.isEmpty() || body.isEmpty()) continue
+                    val senderId = item.optString("senderId").trim().ifEmpty { LOCAL_SENDER_ID }
+                    val status = runCatching {
+                        MessageStatus.valueOf(item.optString("status"))
+                    }.getOrNull() ?: MessageStatus.LOCAL_SAVED
+                    val reactions = LinkedHashMap<String, List<String>>()
+                    item.optJSONObject("reactions")?.let { reactionsObj ->
+                        val keys = reactionsObj.keys()
+                        while (keys.hasNext()) {
+                            val emoji = keys.next()
+                            val sendersJson = reactionsObj.optJSONArray(emoji) ?: continue
+                            val senders = buildList {
+                                for (i in 0 until sendersJson.length()) {
+                                    val sender = sendersJson.optString(i)
+                                    if (sender.isNotBlank()) add(sender)
+                                }
+                            }
+                            if (senders.isNotEmpty()) reactions[emoji] = senders
+                        }
+                    }
+                    val replyToId = item.optString("replyToId").takeIf { it.isNotBlank() }
+                    val expiresAtMs = if (item.has("expiresAtMs") && !item.isNull("expiresAtMs")) {
+                        item.optLong("expiresAtMs")
+                    } else {
+                        null
+                    }
+                    add(
+                        LocalMessage(
+                            id = id,
+                            chatId = chatId,
+                            senderId = senderId,
+                            body = body,
+                            timestampMs = item.optLong("timestampMs", 0L),
+                            replyToId = replyToId,
+                            pinned = item.optBoolean("pinned", false),
+                            reactions = reactions,
+                            ttlSec = item.optInt("ttlSec", 0).coerceAtLeast(0),
+                            expiresAtMs = expiresAtMs,
+                            status = status,
                         )
                     )
                 }
@@ -75,6 +156,7 @@ class LocalChatStore(filesDir: File) {
             LocalState(
                 onboardingSeen = root.optBoolean(KEY_ONBOARDING_SEEN, false),
                 chats = chats,
+                messages = messages,
             )
         } catch (_: Exception) {
             LocalState()
@@ -96,7 +178,38 @@ class LocalChatStore(filesDir: File) {
                                 put("kind", chat.kind.name)
                                 chat.accountId?.let { put("accountId", it) }
                                 chat.lastMessage?.let { put("lastMessage", it) }
+                                chat.lastMessageAt?.let { put("lastMessageAt", it) }
+                                put("ttlSec", chat.ttlSec)
                                 put("createdAt", chat.createdAt)
+                            }
+                        )
+                    }
+                },
+            )
+            put(
+                KEY_MESSAGES,
+                JSONArray().apply {
+                    state.messages.forEach { message ->
+                        put(
+                            JSONObject().apply {
+                                put("id", message.id)
+                                put("chatId", message.chatId)
+                                put("senderId", message.senderId)
+                                put("body", message.body)
+                                put("timestampMs", message.timestampMs)
+                                message.replyToId?.let { put("replyToId", it) }
+                                put("pinned", message.pinned)
+                                put(
+                                    "reactions",
+                                    JSONObject().apply {
+                                        message.reactions.forEach { (emoji, senders) ->
+                                            put(emoji, JSONArray().apply { senders.forEach { put(it) } })
+                                        }
+                                    },
+                                )
+                                put("ttlSec", message.ttlSec)
+                                message.expiresAtMs?.let { put("expiresAtMs", it) }
+                                put("status", message.status.name)
                             }
                         )
                     }
@@ -114,9 +227,17 @@ class LocalChatStore(filesDir: File) {
     companion object {
         const val SAVED_CHAT_ID = "saved-messages"
         const val SAVED_CHAT_TITLE = "Kayıtlı Mesajlar"
+        const val LOCAL_SENDER_ID = "local"
+        val TTL_OPTIONS: List<Pair<Int, String>> = listOf(
+            0 to "Kapalı",
+            30 to "30sn",
+            300 to "5dk",
+            86400 to "24s",
+        )
         private const val STATE_FILE = "lucide_local_state.json"
         private const val KEY_ONBOARDING_SEEN = "onboardingSeen"
         private const val KEY_CHATS = "chats"
+        private const val KEY_MESSAGES = "messages"
 
         /**
          * Kullanicinin kendi accountId'sine bagli tek "Kayitli Mesajlar" sohbetini
@@ -131,11 +252,30 @@ class LocalChatStore(filesDir: File) {
                 accountId = accountId,
                 createdAt = existing?.createdAt ?: System.currentTimeMillis(),
                 lastMessage = existing?.lastMessage,
+                lastMessageAt = existing?.lastMessageAt,
+                ttlSec = existing?.ttlSec ?: 0,
             )
             val others = chats
                 .filter { it.kind != ChatKind.SAVED && it.id != SAVED_CHAT_ID }
                 .distinctBy { it.id }
             return listOf(saved) + others
+        }
+
+        /** Suresi dolmus (expiresAtMs <= now) mesajlari listeden cikarir. */
+        fun purgeExpiredMessages(messages: List<LocalMessage>, nowMs: Long): List<LocalMessage> =
+            messages.filterNot { it.isExpired(nowMs) }
+
+        /** Her sohbetin son mesaj onizlemesini ve saatini mesaj listesinden yeniden hesaplar. */
+        fun refreshChatPreviews(chats: List<Chat>, messages: List<LocalMessage>): List<Chat> {
+            if (chats.isEmpty()) return chats
+            val byChat = messages.groupBy { it.chatId }
+            return chats.map { chat ->
+                val last = byChat[chat.id]?.maxByOrNull { it.timestampMs }
+                chat.copy(
+                    lastMessage = last?.body,
+                    lastMessageAt = last?.timestampMs,
+                )
+            }
         }
 
         /** 64 karakterlik Account ID'yi baslikta okunur kisa forma cevirir. */

@@ -5,7 +5,9 @@ import com.lucide.data.Chat
 import com.lucide.data.ChatFolder
 import com.lucide.data.ChatKind
 import com.lucide.data.LocalChatStore
+import com.lucide.data.LocalMessage
 import com.lucide.data.LocalState
+import com.lucide.data.MessageStatus
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -35,6 +37,8 @@ data class AppUiState(
     val onboardingVisible: Boolean = false,
     val settingsVisible: Boolean = false,
     val chats: List<Chat> = emptyList(),
+    val messages: List<LocalMessage> = emptyList(),
+    val activeChatId: String? = null,
     val query: String = "",
     val folder: ChatFolder = ChatFolder.ALL,
     val createDialogVisible: Boolean = false,
@@ -77,9 +81,24 @@ class AppViewModel(filesDir: File) : ViewModel() {
     init {
         scope.launch {
             val loaded = withContext(Dispatchers.IO) { store.load() }
+            val now = System.currentTimeMillis()
+            val cleanedMessages = LocalChatStore.purgeExpiredMessages(loaded.messages, now)
+            val refreshedChats = LocalChatStore.refreshChatPreviews(loaded.chats, cleanedMessages)
+            val changed = cleanedMessages.size != loaded.messages.size || refreshedChats != loaded.chats
+            if (changed) {
+                val snapshot = LocalState(
+                    onboardingSeen = loaded.onboardingSeen,
+                    chats = refreshedChats,
+                    messages = cleanedMessages,
+                )
+                withContext(Dispatchers.IO) {
+                    runCatching { store.save(snapshot) }
+                }
+            }
             _uiState.update { state ->
                 state.copy(
-                    chats = loaded.chats,
+                    chats = refreshedChats,
+                    messages = cleanedMessages,
                     onboardingSeen = loaded.onboardingSeen,
                 )
             }
@@ -129,6 +148,7 @@ class AppViewModel(filesDir: File) : ViewModel() {
                 val snapshot = LocalState(
                     onboardingSeen = current.onboardingSeen,
                     chats = merged,
+                    messages = current.messages,
                 )
                 withContext(Dispatchers.IO) {
                     runCatching { store.save(snapshot) }
@@ -223,19 +243,16 @@ class AppViewModel(filesDir: File) : ViewModel() {
         val snapshot = LocalState(
             onboardingSeen = _uiState.value.onboardingSeen,
             chats = updatedChats,
+            messages = current.messages,
         )
-        scope.launch {
-            val savedOk = withContext(Dispatchers.IO) {
-                runCatching { store.save(snapshot) }.isSuccess
-            }
-            if (!savedOk) {
-                _uiState.update { state ->
-                    state.copy(
-                        chats = state.chats.filterNot { it.id == chat.id },
-                        createDialogVisible = true,
-                        createError = "Sohbet kaydedilemedi. Tekrar deneyin.",
-                    )
-                }
+        val savedOk = runCatching { store.save(snapshot) }.isSuccess
+        if (!savedOk) {
+            _uiState.update { state ->
+                state.copy(
+                    chats = state.chats.filterNot { it.id == chat.id },
+                    createDialogVisible = true,
+                    createError = "Sohbet kaydedilemedi. Tekrar deneyin.",
+                )
             }
         }
     }
@@ -310,16 +327,128 @@ class AppViewModel(filesDir: File) : ViewModel() {
         }
     }
 
-    private fun persistCurrent() {
-        val snapshot = LocalState(
-            onboardingSeen = _uiState.value.onboardingSeen,
-            chats = _uiState.value.chats,
+    fun openChat(chatId: String) {
+        if (_uiState.value.chats.none { it.id == chatId }) return
+        purgeExpiredMessages()
+        _uiState.update { it.copy(activeChatId = chatId) }
+    }
+
+    fun closeChat() {
+        if (_uiState.value.activeChatId != null) {
+            _uiState.update { it.copy(activeChatId = null) }
+        }
+    }
+
+    fun sendMessage(chatId: String, rawBody: String, replyToId: String? = null) {
+        val body = rawBody.trim()
+        if (body.isEmpty()) return
+        val current = _uiState.value
+        val chat = current.chats.firstOrNull { it.id == chatId } ?: return
+        val now = System.currentTimeMillis()
+        val validReplyToId = replyToId?.takeIf { id ->
+            current.messages.any { it.id == id && it.chatId == chatId }
+        }
+        val ttlSec = chat.ttlSec.coerceAtLeast(0)
+        val message = LocalMessage(
+            id = UUID.randomUUID().toString(),
+            chatId = chatId,
+            senderId = currentSenderId(),
+            body = body,
+            timestampMs = now,
+            replyToId = validReplyToId,
+            ttlSec = ttlSec,
+            expiresAtMs = if (ttlSec > 0) now + ttlSec * 1000L else null,
+            status = if (chat.kind == ChatKind.SAVED) MessageStatus.LOCAL_SAVED else MessageStatus.QUEUED,
         )
-        scope.launch {
-            withContext(Dispatchers.IO) {
-                runCatching { store.save(snapshot) }
+        val messages = current.messages + message
+        val chats = LocalChatStore.refreshChatPreviews(current.chats, messages)
+        _uiState.update { it.copy(messages = messages, chats = chats) }
+        persistCurrent()
+    }
+
+    fun togglePin(messageId: String) {
+        val current = _uiState.value
+        val target = current.messages.firstOrNull { it.id == messageId } ?: return
+        val pin = !target.pinned
+        val messages = current.messages.map { message ->
+            when {
+                message.id == messageId -> message.copy(pinned = pin)
+                pin && message.chatId == target.chatId && message.pinned -> message.copy(pinned = false)
+                else -> message
             }
         }
+        _uiState.update { it.copy(messages = messages) }
+        persistCurrent()
+    }
+
+    fun toggleReaction(messageId: String, rawEmoji: String) {
+        val emoji = rawEmoji.trim()
+        if (emoji.isEmpty()) return
+        val current = _uiState.value
+        val target = current.messages.firstOrNull { it.id == messageId } ?: return
+        val senderId = currentSenderId()
+        val existing = target.reactions[emoji].orEmpty()
+        val updatedSenders = if (senderId in existing) existing - senderId else existing + senderId
+        val updatedReactions = LinkedHashMap<String, List<String>>()
+        target.reactions.forEach { (key, senders) ->
+            if (key == emoji) {
+                if (updatedSenders.isNotEmpty()) updatedReactions[key] = updatedSenders
+            } else {
+                updatedReactions[key] = senders
+            }
+        }
+        if (emoji !in target.reactions && updatedSenders.isNotEmpty()) {
+            updatedReactions[emoji] = updatedSenders
+        }
+        val messages = current.messages.map { message ->
+            if (message.id == messageId) message.copy(reactions = updatedReactions) else message
+        }
+        _uiState.update { it.copy(messages = messages) }
+        persistCurrent()
+    }
+
+    fun setChatTtl(chatId: String, ttlSec: Int) {
+        if (ttlSec < 0) return
+        val current = _uiState.value
+        if (current.chats.none { it.id == chatId }) return
+        val chats = current.chats.map { chat ->
+            if (chat.id == chatId) chat.copy(ttlSec = ttlSec) else chat
+        }
+        if (chats == current.chats) return
+        _uiState.update { it.copy(chats = chats) }
+        persistCurrent()
+    }
+
+    fun deleteMessage(messageId: String) {
+        val current = _uiState.value
+        if (current.messages.none { it.id == messageId }) return
+        val messages = current.messages.filterNot { it.id == messageId }
+        val chats = LocalChatStore.refreshChatPreviews(current.chats, messages)
+        _uiState.update { it.copy(messages = messages, chats = chats) }
+        persistCurrent()
+    }
+
+    fun purgeExpiredMessages() {
+        val current = _uiState.value
+        val cleaned = LocalChatStore.purgeExpiredMessages(current.messages, System.currentTimeMillis())
+        if (cleaned.size == current.messages.size) return
+        val chats = LocalChatStore.refreshChatPreviews(current.chats, cleaned)
+        _uiState.update { it.copy(messages = cleaned, chats = chats) }
+        persistCurrent()
+    }
+
+    private fun currentSenderId(): String =
+        (_uiState.value.core as? CoreStatus.Ready)?.accountId ?: LocalChatStore.LOCAL_SENDER_ID
+
+    /** Mesaj islemlerinde aninda kalici yazma: her degisiklik JSON'a hemen islenir. */
+    private fun persistCurrent() {
+        val current = _uiState.value
+        val snapshot = LocalState(
+            onboardingSeen = current.onboardingSeen,
+            chats = current.chats,
+            messages = current.messages,
+        )
+        runCatching { store.save(snapshot) }
     }
 
     private fun closeNode() {

@@ -1,23 +1,23 @@
 # STATE.md — Lucide Canlı Hafıza
 
-> Son güncelleme: 2026-12-19 — Faz 2.1: Session tarzı koyu tema, gerçek Account ID onboarding ve kalıcı yerel sohbet listesi (sahte veri yok).
+> Son güncelleme: 2026-12-19 — Faz 2 TAMAMLANDI (2.2): gerçek çalışan sohbet ekranı, kalıcı mesajlar, yanıt, sabitleme, tepki, süreli mesaj (TTL) ve otomatik süre dolumu temizliği.
 
 ## Aktif Faz
 - **Faz 1 — İskelet & FFI: TAMAMLANDI**
-- **Faz 2.1 — Koyu Tema + Onboarding + Yerel Sohbet Listesi: TAMAMLANDI (CI doğrulaması bekleniyor)**
-- **Sıradaki:** Faz 2.2 — Sohbet ekranı (gerçek mesaj yazma/kaydetme, yanıt, sabitleme, tepki, süreli mesaj seçici)
+- **Faz 2 — Session Tarzı UI Kabuğu: TAMAMLANDI** (2.1 + 2.2; CI doğrulaması bekleniyor)
+- **Sıradaki:** Faz 3 — Rust Ed25519 + BIP-39 12/24 kelime + Java `HardwareKeyStore` + SQLCipher
 
 ## Aktif Dosyalar
-- `app/src/main/kotlin/com/lucide/ui/theme/LucideTheme.kt` — `LucidePalette` (`#0F1115` arka plan, `#171A21` kart, `#222733` ikincil yüzey, `#31F196` vurgu, `#F3F5F7`/`#8E97A8` metin), `LucideTheme`
-- `app/src/main/kotlin/com/lucide/ui/theme/LucideIcons.kt` — bağımlılıksız özgün 24x24 çizgi ikonları (Search, Plus, Bookmark, User, Users, Megaphone, Sliders, Copy, Check, ArrowLeft, X, Lock, ChevronRight)
-- `app/src/main/kotlin/com/lucide/data/LocalChatStore.kt` — `ChatKind`/`ChatFolder`/`Chat`, `filesDir/lucide_local_state.json` kalıcı JSON, `ensureSavedChat` ("Kayıtlı Mesajlar")
-- `app/src/main/kotlin/com/lucide/viewmodel/AppViewModel.kt` — `StateFlow<AppUiState>`, `LucideNode.start` + `accountId()` + `healthCheck()`, `onCleared()` içinde `close()`, onboarding bayrağı, arama/klasör, yeni kişi/grup/kanal doğrulama + kalıcılık
-- `app/src/main/kotlin/com/lucide/ui/screens/OnboardingScreen.kt` — Account ID kartı, panoya kopyalama, Core `pong` rozeti, "Devam Et"; tek seferlik
-- `app/src/main/kotlin/com/lucide/ui/screens/ChatListScreen.kt` — Lucide başlık + yeşil durum noktası, arama, Tümü/Kişiler/Gruplar/Kanallar sekmeleri, boş durum, FAB + Yeni Sohbet dialog
-- `app/src/main/kotlin/com/lucide/ui/screens/SettingsScreen.kt` — Account ID + Core kartı, "Karşılama ekranını göster"
-- `app/src/main/kotlin/com/lucide/MainActivity.kt` — `LucideTheme` + `AppViewModel` + edge-to-edge akış
+- `app/src/main/kotlin/com/lucide/data/LocalChatStore.kt` — `LocalMessage` (`id`, `chatId`, `senderId`, `body`, `timestampMs`, `replyToId`, `pinned`, `reactions`, `ttlSec`, `expiresAtMs`, `status: LOCAL_SAVED/QUEUED`), `Chat` (`lastMessage`, `lastMessageAt`, `ttlSec`), `purgeExpiredMessages`, `refreshChatPreviews`, JSON mesaj kalıcılığı
+- `app/src/main/kotlin/com/lucide/viewmodel/AppViewModel.kt` — `sendMessage`, `togglePin`, `toggleReaction`, `setChatTtl`, `deleteMessage`, `openChat`/`closeChat`, `purgeExpiredMessages`; her değişiklikte anında JSON yazımı + sohbet önizleme/saat güncelleme
+- `app/src/main/kotlin/com/lucide/ui/screens/ChatScreen.kt` — üst bar (geri, ad + tür, TTL seçici), sabitlenmiş mesaj bandı (tıklayınca kaydırma), Session koyu balonlar, yanıt alıntısı, saat + durum ikonu, tepki hapları, uzun basma menüsü, yanıt önizlemeli yazma çubuğu
+- `app/src/main/kotlin/com/lucide/ui/screens/ChatListScreen.kt` — satır tıklaması `onOpenChat`, son mesaj + saat gösterimi
+- `app/src/main/kotlin/com/lucide/MainActivity.kt` — ChatList <-> ChatScreen geçişi, ChatScreen callback bağlantıları
+- `app/src/main/kotlin/com/lucide/ui/theme/LucideIcons.kt` — Send, Reply, Pin, Smile, Trash, Clock, ChevronDown ikonları
+- `app/src/main/kotlin/com/lucide/ui/theme/LucideTheme.kt` — değişmedi
+- `app/src/main/kotlin/com/lucide/ui/screens/OnboardingScreen.kt` / `SettingsScreen.kt` — değişmedi
 - `rust-core/src/ffi.rs` — UniFFI `LucideNode` (değişmedi, v0.2 sözleşme)
-- `docs/PROTOCOL.md` — FFI sözleşmesi v0.2 (değişmedi)
+- `docs/PROTOCOL.md` — FFI/wire sözleşmesi değişmedi (v0.2)
 
 ## Çalışan Bileşenler
 - Rust: `CARGO_TARGET_DIR=$HOME/.cache/lucide-target cargo test --locked` başarılı (3 test)
@@ -25,11 +25,11 @@
 - GitHub: özel `serdarkavri/lucide` reposu (`origin`, `main`)
 
 ## Açık Buglar / Riskler
-- Lokal Gradle/Android SDK yok; Kotlin derlemesi CI'da doğrulanacak (shared storage `noexec`, Rust target `$HOME/.cache/lucide-target` altında).
-- `accountId()` Faz 3'e kadar deterministik non-kriptografik stub; yerel sohbetler Faz 3'te SQLCipher'a taşınacak.
+- Lokal Gradle/Android SDK yok; Kotlin derlemesi CI'da doğrulanacak (shared storage `noexec`).
+- `accountId()` Faz 3'e kadar stub; yerel JSON mesajlar Faz 3'te SQLCipher'a taşınacak.
+- P2P ağ katmanı Faz 4'te; `SAVED` dışı sohbet mesajları `QUEUED` durumunda bekler.
+- QR onboarding ve sesli not dalga formu ertelendi (sesli not Faz 5'te).
 - Release imzalama `ANDROID_KEYSTORE_*` secret'larına bağlı; yoksa debug APK üretilir.
-- Sohbet satırına dokunma şimdilik yalnız bilgilendirme Toast'u (sohbet ekranı Faz 2.2).
-- QR onboarding henüz eklenmedi.
 
 ## Sıradaki Tek Görev
-- Faz 2.2: Gerçek mesaj yazma/kaydetme, yanıt, sabitleme, tepki ve süreli mesaj seçici ile sohbet ekranı.
+- Faz 3: Rust Ed25519 + BIP-39 12/24 kelime kurtarma ifadesi, `HardwareKeyStore.java` (Android Keystore/Biometric) ve SQLCipher mesaj/sohbet deposu.
