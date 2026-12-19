@@ -1,35 +1,35 @@
 # STATE.md — Lucide Canlı Hafıza
 
-> Son güncelleme: 2026-12-19 — Faz 2 TAMAMLANDI (2.2): gerçek çalışan sohbet ekranı, kalıcı mesajlar, yanıt, sabitleme, tepki, süreli mesaj (TTL) ve otomatik süre dolumu temizliği.
+> Son güncelleme: 2026-12-19 — Faz 3.1 TAMAMLANDI: gerçek Ed25519 + BIP-39 12 kelime + Android Keystore.
 
 ## Aktif Faz
 - **Faz 1 — İskelet & FFI: TAMAMLANDI**
-- **Faz 2 — Session Tarzı UI Kabuğu: TAMAMLANDI** (2.1 + 2.2; CI doğrulaması bekleniyor)
-- **Sıradaki:** Faz 3 — Rust Ed25519 + BIP-39 12/24 kelime + Java `HardwareKeyStore` + SQLCipher
+- **Faz 2 — Session Tarzı UI Kabuğu: TAMAMLANDI** (2.1 + 2.2)
+- **Faz 3.1 — Gerçek Kimlik: TAMAMLANDI** (Ed25519 + BIP-39 + `HardwareKeyStore`)
+- **Sıradaki:** Faz 3.2 — Şifreli SQLite (SQLCipher) mesaj/sohbet kaydı + `outbox`
 
 ## Aktif Dosyalar
-- `app/src/main/kotlin/com/lucide/data/LocalChatStore.kt` — `LocalMessage` (`id`, `chatId`, `senderId`, `body`, `timestampMs`, `replyToId`, `pinned`, `reactions`, `ttlSec`, `expiresAtMs`, `status: LOCAL_SAVED/QUEUED`), `Chat` (`lastMessage`, `lastMessageAt`, `ttlSec`), `purgeExpiredMessages`, `refreshChatPreviews`, JSON mesaj kalıcılığı
-- `app/src/main/kotlin/com/lucide/viewmodel/AppViewModel.kt` — `sendMessage`, `togglePin`, `toggleReaction`, `setChatTtl`, `deleteMessage`, `openChat`/`closeChat`, `purgeExpiredMessages`; her değişiklikte anında JSON yazımı + sohbet önizleme/saat güncelleme
-- `app/src/main/kotlin/com/lucide/ui/screens/ChatScreen.kt` — üst bar (geri, ad + tür, TTL seçici), sabitlenmiş mesaj bandı (tıklayınca kaydırma), Session koyu balonlar, yanıt alıntısı, saat + durum ikonu, tepki hapları, uzun basma menüsü, yanıt önizlemeli yazma çubuğu
-- `app/src/main/kotlin/com/lucide/ui/screens/ChatListScreen.kt` — satır tıklaması `onOpenChat`, son mesaj + saat gösterimi
-- `app/src/main/kotlin/com/lucide/MainActivity.kt` — ChatList <-> ChatScreen geçişi, ChatScreen callback bağlantıları
-- `app/src/main/kotlin/com/lucide/ui/theme/LucideIcons.kt` — Send, Reply, Pin, Smile, Trash, Clock, ChevronDown ikonları
-- `app/src/main/kotlin/com/lucide/ui/theme/LucideTheme.kt` — değişmedi
-- `app/src/main/kotlin/com/lucide/ui/screens/OnboardingScreen.kt` / `SettingsScreen.kt` — değişmedi
-- `rust-core/src/ffi.rs` — UniFFI `LucideNode` (değişmedi, v0.2 sözleşme)
-- `docs/PROTOCOL.md` — FFI/wire sözleşmesi değişmedi (v0.2)
+- `rust-core/src/identity.rs` — `generate_mnemonic` (12 kelime), `validate_mnemonic`, `identity_from_mnemonic` (BIP-39 seed → `blake3::derive_key("lucide-identity-ed25519-v1")` → Ed25519 `account_id` 64 hex; `db_key` = `"lucide-db-key-v1"`), `IdentityKeys { account_id, db_key_hex }`
+- `rust-core/src/ffi.rs` — `NodeConfig { data_dir, mnemonic, custom_relays }`; `CoreError::InvalidMnemonic`; stub kaldırıldı
+- `rust-core/Cargo.toml` — `ed25519-dalek` 3.0, `bip39` 3.0, `blake3` 1.8, `getrandom` 0.4 (tamamı saf Rust, C/OpenSSL yok)
+- `app/src/main/java/com/lucide/bridge/HardwareKeyStore.java` — AndroidKeyStore AES-256-GCM, `saveEncryptedSeed`/`loadEncryptedSeed`/`deleteSeed`, prefs'e yalnız `iv || ciphertext` (Base64)
+- `app/src/main/kotlin/com/lucide/viewmodel/AppViewModel.kt` — `prepareIdentity` (seed yoksa üret + şifrele), `restoreAccount` (validate → kaydet → core restart), `revealSeed`/`hideSeed`
+- `app/src/main/kotlin/com/lucide/ui/screens/OnboardingScreen.kt` — Account ID kartı + `RecoverySeedCard` (Göster/Gizle/Kopyala) + `RestoreAccountCard` (12 kelime girişi, BIP-39 doğrulama)
+- `app/src/main/kotlin/com/lucide/ui/screens/SettingsScreen.kt` — aynı iki kart Ayarlar'da
+- `app/src/main/kotlin/com/lucide/ui/theme/LucideIcons.kt` — Eye, EyeOff, KeyRound eklendi
+- `docs/PROTOCOL.md` — v0.3 (mnemonic NodeConfig, KDF bağlamları donduruldu)
 
 ## Çalışan Bileşenler
-- Rust: `CARGO_TARGET_DIR=$HOME/.cache/lucide-target cargo test --locked` başarılı (3 test)
-- CI: Gradle wrapper yok; `setup-gradle@v6` + Gradle 8.14.3, Rust `.so` + `uniffi-bindgen` + APK
+- Rust: `CARGO_TARGET_DIR=$HOME/.cache/lucide-target cargo test --locked` başarılı (10 test; BIP-39 standart vektör seed + bilinen vektör kimlik sabitleri)
+- CI: `android-release.yml` — `cargo test --locked` + `cargo-ndk` aarch64 + UniFFI bindgen + APK
 - GitHub: özel `serdarkavri/lucide` reposu (`origin`, `main`)
 
 ## Açık Buglar / Riskler
 - Lokal Gradle/Android SDK yok; Kotlin derlemesi CI'da doğrulanacak (shared storage `noexec`).
-- `accountId()` Faz 3'e kadar stub; yerel JSON mesajlar Faz 3'te SQLCipher'a taşınacak.
-- P2P ağ katmanı Faz 4'te; `SAVED` dışı sohbet mesajları `QUEUED` durumunda bekler.
-- QR onboarding ve sesli not dalga formu ertelendi (sesli not Faz 5'te).
+- Keystore yazımı başarısız olursa seed yalnızca oturum belleğinde kalır (kalıcı değil) — sonraki fazda kullanıcı uyarısı eklenebilir.
+- Yerel JSON mesajlar Faz 3.2'de SQLCipher'a taşınacak; `db_key_hex` bunun için hazır.
+- P2P ağ katmanı Faz 4'te; `SAVED` dışı mesajlar `QUEUED` durumunda bekler.
 - Release imzalama `ANDROID_KEYSTORE_*` secret'larına bağlı; yoksa debug APK üretilir.
 
 ## Sıradaki Tek Görev
-- Faz 3: Rust Ed25519 + BIP-39 12/24 kelime kurtarma ifadesi, `HardwareKeyStore.java` (Android Keystore/Biometric) ve SQLCipher mesaj/sohbet deposu.
+- Faz 3.2: Şifreli SQLite (SQLCipher) mesaj/sohbet kaydı + `outbox` tablosu (`db_key_hex` ile).

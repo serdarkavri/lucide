@@ -1,4 +1,4 @@
-# PROTOCOL.md — Lucide P2P Teknik Sözleşmesi (v0.2)
+# PROTOCOL.md — Lucide P2P Teknik Sözleşmesi (v0.3)
 
 Bu belge **Lucide** projesinin `rust-core` (`lucide_core`), `bridge` (Java) ve `app` (Kotlin/Compose) katmanları arasındaki **dondurulmuş protokol ve FFI sözleşmesidir**. DeepSeek / OpenCode ile kod yazarken bu dosyadaki ALPN adları, veri yapıları ve UniFFI imzaları esas alınır; sözleşme güncellenmeden çağrı tarafı değiştirilmez.
 
@@ -21,12 +21,12 @@ Android mobil ağlar (CGNAT, Wi-Fi ↔ 4G/5G geçişi, pil kısıtları) ve Rust
 
 ## 2. Kimlik ve Anahtar Hiyerarşisi (Telefon Numarasız)
 
-1. **Kök Sır (Root Seed):** Cihazda üretilen 12 veya 24 kelimelik BIP-39 kurtarma ifadesi → 32 baytlık `MasterSecret`.
-2. **Cihaz Koruması (Java Katmanı):** `HardwareKeyStore.java`, Android Keystore (StrongBox/TEE varsa donanım destekli) ile `MasterSecret` ve SQLCipher veritabanı anahtarını sarar.
-3. **Türetilmiş Anahtarlar (HKDF-SHA256 / BLAKE3 KDF):**
-   - `IdentityKey (Ed25519)` → Açık anahtar = kullanıcının **Lucide Account ID**'si ve `iroh::EndpointId`'si (QR kod ile paylaşılır).
-   - `PreKey / RatchetRoot (X25519)` → 1-1 uçtan uca şifreleme oturum anahtarı.
-   - `DbKey (32 bayt)` → Yerel şifreli SQLite (SQLCipher) anahtarı.
+1. **Kök Sır (Root Seed):** Cihazda üretilen 12 kelimelik (128-bit entropi) BIP-39 İngilizce kurtarma ifadesi → `Mnemonic::to_seed("")` ile 64 baytlık `MasterSecret` (PBKDF2-HMAC-SHA512, 2048 tur). 24 kelime de doğrulamada kabul edilir.
+2. **Cihaz Koruması (Java Katmanı):** `HardwareKeyStore.java`, Android Keystore (StrongBox/TEE varsa donanım destekli) AES-256-GCM anahtarıyla kurtarma ifadesini şifreler; prefs'e yalnızca `iv || ciphertext` (Base64) yazılır, düz metin asla kalıcı olmaz.
+3. **Türetilmiş Anahtarlar (BLAKE3 KDF, sözleşme donduruldu):**
+   - `IdentityKey (Ed25519)` = `SigningKey::from_bytes(blake3::derive_key("lucide-identity-ed25519-v1", seed))` → açık anahtar = **Lucide Account ID** (64 hex) ve `iroh::EndpointId`'si.
+   - `DbKey (32 bayt)` = `blake3::derive_key("lucide-db-key-v1", seed)` → yerel şifreli SQLite anahtarı (Faz 3.2).
+   - `PreKey / RatchetRoot (X25519)` → Faz 4'te ayrı domain-separation context'leriyle eklenecek.
 
 ---
 
@@ -90,41 +90,50 @@ pub enum Payload {
 
 Kotlin/Compose katmanı **asla** doğrudan `iroh` veya kripto türlerini görmez; yalnızca aşağıdaki yüksek seviye UniFFI sözleşmesiyle konuşur:
 
-> **v0.2 (Faz 1 uygulaması):** `lucide_core` şu an `LucideNode::start(config: NodeConfig) -> Result<Arc<LucideNode>, CoreError>`, `account_id() -> String` ve `health_check() -> String` yüzeyini dışa aktarır (`CoreError::InvalidConfig`). `account_id()` Faz 3'e kadar deterministik stub'dır. `ChatEventListener`, `send_text`, `send_blob`, `join_topic`, `on_network_changed` ve `shutdown` sonraki fazlarda eklenecek; dinleyici parametresi `start` imzasına Faz 4'te geri eklenecektir.
+> **v0.3 (Faz 3.1 uygulaması):** `NodeConfig` artık `mnemonic: String` taşır; `account_id()` deterministik stub değil, BIP-39 → BLAKE3 KDF → gerçek Ed25519 açık anahtarıdır. Yeni serbest fonksiyonlar: `generate_mnemonic() -> String`, `validate_mnemonic(phrase: String) -> bool`, `identity_from_mnemonic(phrase: String) -> Result<IdentityKeys, CoreError>` (`IdentityKeys { account_id, db_key_hex }`). `CoreError` artık `InvalidMnemonic` varyantı taşır. `ChatEventListener`, `send_text`, `send_blob`, `join_topic`, `on_network_changed` ve `shutdown` sonraki fazlarda eklenecek.
 
 ```rust
-// UniFFI ile Kotlin'e açılacak temel düğüm yüzeyi (v0.1)
+// UniFFI ile Kotlin'e açılan kimlik yüzeyi (v0.3)
 pub struct NodeConfig {
     pub data_dir: String,          // Uygulama içi şifreli depolama dizini
-    pub db_key_hex: String,        // HardwareKeyStore.java'dan gelen anahtar
+    pub mnemonic: String,          // BIP-39 İngilizce kurtarma ifadesi (12/24 kelime)
     pub custom_relays: Vec<String>,
 }
 
-pub enum ChatEvent {
-    PeerStatusChanged { online: bool, relay_connected: bool },
-    MessageReceived { chat_id: String, msg_id: String, sender_id: String, body: String, timestamp_ms: u64 },
-    AckReceived { msg_id: String, is_read: bool },
-    BlobProgress { blob_hash: String, transferred: u64, total: u64 },
-    Error { code: String, message: String },
+pub struct IdentityKeys {
+    pub account_id: String,        // Ed25519 açık anahtar, 64 lowercase hex
+    pub db_key_hex: String,        // blake3 KDF türevli 32 bayt DB anahtarı, 64 hex
 }
 
-// Ana dışa aktarılan fonksiyonlar / nesne metotları:
-// LucideNode::start(config: NodeConfig, listener: Box<dyn ChatEventListener>) -> Result<Arc<LucideNode>, CoreError>
+pub enum CoreError {
+    InvalidConfig(String),
+    InvalidMnemonic(String),
+}
+
+// Serbest fonksiyonlar:
+// generate_mnemonic() -> String
+// validate_mnemonic(phrase: String) -> bool
+// identity_from_mnemonic(phrase: String) -> Result<IdentityKeys, CoreError>
+
+// Ana dışa aktarılan nesne metotları:
+// LucideNode::start(config: NodeConfig) -> Result<Arc<LucideNode>, CoreError>
 // LucideNode::account_id(&self) -> String
-// LucideNode::send_text(&self, peer_id: String, text: String, reply_to: Option<String>, ttl_sec: u32) -> Result<String, CoreError>
-// LucideNode::send_blob(&self, peer_id: String, file_path: String, mime: String) -> Result<String, CoreError>
-// LucideNode::join_topic(&self, topic_id: String, bootstrap_peers: Vec<String>) -> Result<(), CoreError>
-// LucideNode::on_network_changed(&self) -> Result<(), CoreError>   // P2PForegroundService.java tetikler
-// LucideNode::shutdown(&self)
+// LucideNode::health_check(&self) -> String
+// LucideNode::send_text(&self, peer_id: String, text: String, reply_to: Option<String>, ttl_sec: u32) -> Result<String, CoreError>   // Faz 4
+// LucideNode::send_blob(&self, peer_id: String, file_path: String, mime: String) -> Result<String, CoreError>                       // Faz 5
+// LucideNode::join_topic(&self, topic_id: String, bootstrap_peers: Vec<String>) -> Result<(), CoreError>                            // Faz 5
+// LucideNode::on_network_changed(&self) -> Result<(), CoreError>   // P2PForegroundService.java tetikler (Faz 4)
+// LucideNode::shutdown(&self)                                      // Faz 4
 ```
 
-**Java Köprüsü (`NativeBridge.java` + `P2PForegroundService.java`) Görevi:**
+**Java Köprüsü (`NativeBridge.java` + `HardwareKeyStore.java` + `P2PForegroundService.java`) Görevi:**
 - `System.loadLibrary("lucide_core")` çağrısını merkezi yönetir.
+- `HardwareKeyStore` BIP-39 kurtarma ifadesini Android Keystore AES-256-GCM ile şifreler/çözer (`saveEncryptedSeed` / `loadEncryptedSeed`); düz metin seed asla `SharedPreferences` veya log'lara yazılmaz.
 - Android `ConnectivityManager.NetworkCallback` üzerinden Wi-Fi ↔ Mobil Veri geçişlerini yakalayıp `LucideNode.on_network_changed()` çağrısını tetikler; böylece `iroh` soketleri donmadan yeni ağ yoluna geçer.
 
 ---
 
 ## 7. Versiyonlama ve DeepSeek Uygulama Kuralı
 
-- Bu dosyadaki `Envelope`, `Payload` veya `LucideNode` imzası değiştiğinde önce `PROTOCOL.md` sürümü artırılır (`v0.1` → `v0.2`), ardından sırasıyla `rust-core` → UniFFI üretimi → Kotlin/Java katmanı güncellenir.
+- Bu dosyadaki `Envelope`, `Payload` veya `LucideNode` imzası değiştiğinde önce `PROTOCOL.md` sürümü artırılır (`v0.2` → `v0.3`), ardından sırasıyla `rust-core` → UniFFI üretimi → Kotlin/Java katmanı güncellenir.
 - Faz 1 hedefi yalnızca `LucideNode::start`, `account_id()` ve yerel iki cihaz/emülatör arasında `/lucide/dm/1` üzerinden ping mesajı doğrulamaktır.

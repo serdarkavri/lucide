@@ -1,9 +1,9 @@
 //! FFI surface for `lucide_core`.
 //!
-//! Phase 1: UniFFI `LucideNode` (`start`, `account_id`, `health_check`) and the
-//! raw JNI `nativePing()` entry used by `com.lucide.bridge.NativeBridge`.
-//! Identity is a deterministic non-cryptographic stub until Phase 3 (BIP-39 +
-//! Ed25519). No network or crypto code yet.
+//! UniFFI `LucideNode` (`start`, `account_id`, `health_check`) and the raw JNI
+//! `nativePing()` entry used by `com.lucide.bridge.NativeBridge`.
+//! Since Phase 3.1 `account_id()` is the real Ed25519 public key derived from
+//! the BIP-39 mnemonic in `NodeConfig` (see `crate::identity`).
 
 use std::ffi::{c_char, c_void, CString};
 use std::sync::Arc;
@@ -13,8 +13,8 @@ use std::sync::Arc;
 pub struct NodeConfig {
     /// Encrypted storage directory inside the app sandbox.
     pub data_dir: String,
-    /// 32-byte database key hex string supplied by `HardwareKeyStore.java`.
-    pub db_key_hex: String,
+    /// BIP-39 English recovery phrase (12/24 words) of the local identity.
+    pub mnemonic: String,
     /// Optional self-hosted or community relay URLs.
     pub custom_relays: Vec<String>,
 }
@@ -26,6 +26,9 @@ pub enum CoreError {
     /// Configuration validation failed.
     #[error("invalid config: {0}")]
     InvalidConfig(String),
+    /// The recovery phrase is not a valid BIP-39 mnemonic.
+    #[error("invalid mnemonic: {0}")]
+    InvalidMnemonic(String),
 }
 
 /// Minimal node handle. Real P2P state will be added in later phases.
@@ -39,38 +42,10 @@ fn ping_message() -> String {
     "pong".to_string()
 }
 
-/// Temporary deterministic account id stub (64 lowercase hex chars).
-///
-/// Non-cryptographic FNV-1a expansion over `data_dir` + `db_key_hex`.
-/// Replaced by BIP-39 + Ed25519 public key derivation in Phase 3.
-fn derive_account_id_stub(data_dir: &str, db_key_hex: &str) -> String {
-    const SEEDS: [u64; 4] = [
-        0xcbf2_9ce4_8422_2325,
-        0x9e37_79b9_7f4a_7c15,
-        0xbf58_476d_1ce4_e5b9,
-        0x94d0_49bb_1331_11eb,
-    ];
-    let mut out = String::with_capacity(64);
-    for seed in SEEDS {
-        let mut hash = seed;
-        for byte in data_dir
-            .as_bytes()
-            .iter()
-            .copied()
-            .chain(std::iter::once(b':'))
-            .chain(db_key_hex.as_bytes().iter().copied())
-        {
-            hash ^= u64::from(byte);
-            hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
-        }
-        out.push_str(&format!("{hash:016x}"));
-    }
-    out
-}
-
 #[uniffi::export]
 impl LucideNode {
-    /// Validates config and creates a node handle.
+    /// Validates config, derives the Ed25519 identity from the mnemonic and
+    /// creates a node handle.
     #[uniffi::constructor]
     pub fn start(config: NodeConfig) -> Result<Arc<Self>, CoreError> {
         if config.data_dir.trim().is_empty() {
@@ -78,19 +53,14 @@ impl LucideNode {
                 "data_dir must not be empty".to_string(),
             ));
         }
-        if config.db_key_hex.trim().is_empty() {
-            return Err(CoreError::InvalidConfig(
-                "db_key_hex must not be empty".to_string(),
-            ));
-        }
-        let account_id = derive_account_id_stub(&config.data_dir, &config.db_key_hex);
+        let identity = crate::identity::identity_from_mnemonic(config.mnemonic.clone())?;
         Ok(Arc::new(Self {
             _config: config,
-            account_id,
+            account_id: identity.account_id,
         }))
     }
 
-    /// Returns the temporary deterministic account id (Phase 3: Ed25519).
+    /// Returns the Ed25519-derived Lucide Account ID (64 lowercase hex chars).
     pub fn account_id(&self) -> String {
         self.account_id.clone()
     }
@@ -146,26 +116,29 @@ pub extern "C" fn Java_com_lucide_bridge_NativeBridge_nativePing(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::identity::generate_mnemonic;
 
-    fn test_config(data_dir: &str) -> NodeConfig {
+    fn test_config(mnemonic: &str) -> NodeConfig {
         NodeConfig {
-            data_dir: data_dir.to_string(),
-            db_key_hex: "00".repeat(32),
+            data_dir: "/tmp/lucide".to_string(),
+            mnemonic: mnemonic.to_string(),
             custom_relays: vec![],
         }
     }
 
     #[test]
     fn start_and_health_check() {
-        let node = LucideNode::start(test_config("/tmp/lucide")).expect("start");
+        let node = LucideNode::start(test_config(&generate_mnemonic())).expect("start");
         assert_eq!(node.health_check(), "pong");
     }
 
     #[test]
     fn account_id_is_deterministic_hex() {
-        let a = LucideNode::start(test_config("/tmp/lucide")).expect("start a");
-        let b = LucideNode::start(test_config("/tmp/lucide")).expect("start b");
-        let c = LucideNode::start(test_config("/tmp/other")).expect("start c");
+        let mnemonic = generate_mnemonic();
+        let a = LucideNode::start(test_config(&mnemonic)).expect("start a");
+        let b = LucideNode::start(test_config(&mnemonic)).expect("start b");
+        let other = generate_mnemonic();
+        let c = LucideNode::start(test_config(&other)).expect("start c");
 
         assert_eq!(a.account_id(), b.account_id());
         assert_ne!(a.account_id(), c.account_id());
@@ -175,16 +148,22 @@ mod tests {
 
     #[test]
     fn rejects_empty_config() {
-        let empty_dir = test_config("");
+        let empty_dir = NodeConfig {
+            data_dir: String::new(),
+            ..test_config(&generate_mnemonic())
+        };
         assert!(matches!(
             LucideNode::start(empty_dir),
             Err(CoreError::InvalidConfig(_))
         ));
-        let mut empty_key = test_config("/tmp/lucide");
-        empty_key.db_key_hex.clear();
+    }
+
+    #[test]
+    fn rejects_invalid_mnemonic() {
+        let config = test_config("not a real phrase");
         assert!(matches!(
-            LucideNode::start(empty_key),
-            Err(CoreError::InvalidConfig(_))
+            LucideNode::start(config),
+            Err(CoreError::InvalidMnemonic(_))
         ));
     }
 }

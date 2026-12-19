@@ -247,6 +247,38 @@ object LucideIcons {
             lineTo(15.5f, 14f)
         }
     }
+
+    val Eye: ImageVector by lazy {
+        strokeIcon("Eye") {
+            moveTo(2f, 12f)
+            arcTo(10f, 10f, 0f, false, true, 22f, 12f)
+            arcTo(10f, 10f, 0f, false, true, 2f, 12f)
+            close()
+            circle(12f, 12f, 3f)
+        }
+    }
+
+    val EyeOff: ImageVector by lazy {
+        strokeIcon("EyeOff") {
+            moveTo(2f, 12f)
+            arcTo(10f, 10f, 0f, false, true, 22f, 12f)
+            arcTo(10f, 10f, 0f, false, true, 2f, 12f)
+            close()
+            circle(12f, 12f, 3f)
+            moveTo(2f, 2f)
+            lineTo(22f, 22f)
+        }
+    }
+
+    val KeyRound: ImageVector by lazy {
+        strokeIcon("KeyRound") {
+            circle(8f, 15f, 4f)
+            moveTo(10.9f, 12.1f)
+            lineTo(21f, 2f)
+            moveTo(16f, 7f)
+            lineTo(21f, 2f)
+        }
+    }
 }
 
 private fun PathBuilder.circle(cx: Float, cy: Float, r: Float) {

@@ -49,6 +49,13 @@ import kotlinx.coroutines.delay
 @Composable
 fun SettingsScreen(
     core: CoreStatus,
+    seedPhrase: String?,
+    restoreInProgress: Boolean,
+    restoreError: String?,
+    restoreSuccess: Boolean,
+    onRevealSeed: () -> Unit,
+    onHideSeed: () -> Unit,
+    onRestore: (String) -> Unit,
     onBack: () -> Unit,
     onShowOnboarding: () -> Unit,
     onRetryCore: () -> Unit,
@@ -211,6 +218,23 @@ fun SettingsScreen(
 
                 Spacer(Modifier.height(14.dp))
 
+                RecoverySeedCard(
+                    seedPhrase = seedPhrase,
+                    onReveal = onRevealSeed,
+                    onHide = onHideSeed,
+                )
+
+                Spacer(Modifier.height(14.dp))
+
+                RestoreAccountCard(
+                    restoreInProgress = restoreInProgress,
+                    restoreError = restoreError,
+                    restoreSuccess = restoreSuccess,
+                    onRestore = onRestore,
+                )
+
+                Spacer(Modifier.height(14.dp))
+
                 Surface(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -265,7 +289,7 @@ fun SettingsScreen(
                 Spacer(Modifier.height(16.dp))
 
                 Text(
-                    text = "Yerel sohbetler cihaz içinde lucide_local_state.json dosyasında saklanır. Faz 3'te Rust SQLCipher'a taşınacak.",
+                    text = "Yerel sohbetler cihaz içinde lucide_local_state.json dosyasında saklanır. Kurtarma ifadesi Android Keystore ile şifrelenir. Faz 3.2'de Rust SQLCipher'a taşınacak.",
                     color = LucidePalette.TextSecondary,
                     fontSize = 12.sp,
                     lineHeight = 18.sp,

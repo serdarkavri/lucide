@@ -47,7 +47,7 @@ class MainActivity : ComponentActivity() {
             object : ViewModelProvider.Factory {
                 @Suppress("UNCHECKED_CAST")
                 override fun <T : ViewModel> create(modelClass: Class<T>): T {
-                    return AppViewModel(filesDir) as T
+                    return AppViewModel(application) as T
                 }
             },
         )[AppViewModel::class.java]
@@ -59,11 +59,25 @@ class MainActivity : ComponentActivity() {
                     !state.initialized -> LoadingScreen()
                     state.onboardingVisible -> OnboardingScreen(
                         core = state.core,
+                        seedPhrase = state.seedPhrase,
+                        restoreInProgress = state.restoreInProgress,
+                        restoreError = state.restoreError,
+                        restoreSuccess = state.restoreSuccess,
+                        onRevealSeed = viewModel::revealSeed,
+                        onHideSeed = viewModel::hideSeed,
+                        onRestore = viewModel::restoreAccount,
                         onContinue = viewModel::completeOnboarding,
                         onRetry = viewModel::retryCore,
                     )
                     state.settingsVisible -> SettingsScreen(
                         core = state.core,
+                        seedPhrase = state.seedPhrase,
+                        restoreInProgress = state.restoreInProgress,
+                        restoreError = state.restoreError,
+                        restoreSuccess = state.restoreSuccess,
+                        onRevealSeed = viewModel::revealSeed,
+                        onHideSeed = viewModel::hideSeed,
+                        onRestore = viewModel::restoreAccount,
                         onBack = viewModel::closeSettings,
                         onShowOnboarding = viewModel::reopenOnboarding,
                         onRetryCore = viewModel::retryCore,

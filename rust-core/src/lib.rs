@@ -1,10 +1,13 @@
 //! Lucide P2P core (`lucide_core`).
 //!
-//! Phase 1: UniFFI `LucideNode` start / account_id / health_check surface plus
-//! the raw JNI `nativePing()` bridge.
+//! UniFFI `LucideNode` start / account_id / health_check surface plus the raw
+//! JNI `nativePing()` bridge, and real BIP-39 + Ed25519 device identity
+//! (Phase 3.1, see `identity`).
 
 pub mod ffi;
+pub mod identity;
 
 pub use ffi::{CoreError, LucideNode, NodeConfig};
+pub use identity::IdentityKeys;
 
 uniffi::setup_scaffolding!();

@@ -1,6 +1,8 @@
 package com.lucide.viewmodel
 
+import android.app.Application
 import androidx.lifecycle.ViewModel
+import com.lucide.bridge.HardwareKeyStore
 import com.lucide.data.Chat
 import com.lucide.data.ChatFolder
 import com.lucide.data.ChatKind
@@ -20,7 +22,8 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import uniffi.lucide_core.LucideNode
 import uniffi.lucide_core.NodeConfig
-import java.io.File
+import uniffi.lucide_core.generateMnemonic
+import uniffi.lucide_core.validateMnemonic
 import java.util.UUID
 
 /** Rust cekirdeginin gercek durumu. */
@@ -43,6 +46,10 @@ data class AppUiState(
     val folder: ChatFolder = ChatFolder.ALL,
     val createDialogVisible: Boolean = false,
     val createError: String? = null,
+    val seedPhrase: String? = null,
+    val restoreInProgress: Boolean = false,
+    val restoreError: String? = null,
+    val restoreSuccess: Boolean = false,
 )
 
 /** Aktif klasor + arama sorgusuna gore sohbetleri suzer. */
@@ -63,14 +70,18 @@ fun AppUiState.visibleChats(): List<Chat> {
     }
 }
 
-class AppViewModel(filesDir: File) : ViewModel() {
-    private val store = LocalChatStore(filesDir)
-    private val dataDir: String = filesDir.absolutePath
+class AppViewModel(application: Application) : ViewModel() {
+    private val keyStore = HardwareKeyStore(application)
+    private val store = LocalChatStore(application.filesDir)
+    private val dataDir: String = application.filesDir.absolutePath
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private val nodeLock = Any()
 
     @Volatile
     private var node: LucideNode? = null
+
+    @Volatile
+    private var currentMnemonic: String? = null
 
     @Volatile
     private var closed: Boolean = false
@@ -102,11 +113,28 @@ class AppViewModel(filesDir: File) : ViewModel() {
                     onboardingSeen = loaded.onboardingSeen,
                 )
             }
-            startCore()
+            val mnemonic = prepareIdentity()
+            startCore(mnemonic)
         }
     }
 
-    private suspend fun startCore() {
+    /**
+     * Mevcut Keystore seed'ini döndürür; yoksa veya bozuksa gerçek 12 kelimelik
+     * BIP-39 ifadesi üretip şifreli kaydeder. Seed düz metni asla kalıcı değildir.
+     */
+    private suspend fun prepareIdentity(): String = withContext(Dispatchers.IO) {
+        val existing = runCatching { keyStore.loadEncryptedSeed() }.getOrNull()
+        if (existing != null && runCatching { validateMnemonic(existing) }.getOrDefault(false)) {
+            existing
+        } else {
+            val fresh = generateMnemonic()
+            runCatching { keyStore.saveEncryptedSeed(fresh) }
+            fresh
+        }
+    }
+
+    private suspend fun startCore(mnemonic: String) {
+        currentMnemonic = mnemonic
         _uiState.update { it.copy(core = CoreStatus.Loading) }
         val result: CoreStatus = withContext(Dispatchers.IO) {
             runCatching {
@@ -114,7 +142,7 @@ class AppViewModel(filesDir: File) : ViewModel() {
                 val started = LucideNode.start(
                     NodeConfig(
                         dataDir = dataDir,
-                        dbKeyHex = STUB_DB_KEY_HEX,
+                        mnemonic = mnemonic,
                         customRelays = emptyList(),
                     )
                 )
@@ -177,7 +205,64 @@ class AppViewModel(filesDir: File) : ViewModel() {
 
     fun retryCore() {
         if (_uiState.value.core is CoreStatus.Loading) return
-        scope.launch { startCore() }
+        scope.launch {
+            val mnemonic = currentMnemonic ?: prepareIdentity()
+            startCore(mnemonic)
+        }
+    }
+
+    /** Mevcut 12 kelime ile hesabı geri yükler: doğrula, şifreli kaydet, core'u yeniden başlat. */
+    fun restoreAccount(rawPhrase: String) {
+        if (_uiState.value.restoreInProgress) return
+        val phrase = rawPhrase.trim().lowercase()
+        if (phrase.isEmpty()) {
+            _uiState.update { it.copy(restoreError = "Kurtarma ifadesi boş olamaz.") }
+            return
+        }
+        scope.launch {
+            _uiState.update {
+                it.copy(restoreInProgress = true, restoreError = null, restoreSuccess = false)
+            }
+            val valid = withContext(Dispatchers.IO) {
+                runCatching { validateMnemonic(phrase) }.getOrDefault(false)
+            }
+            if (!valid) {
+                _uiState.update { state ->
+                    state.copy(
+                        restoreInProgress = false,
+                        restoreError = "Geçersiz BIP-39 kurtarma ifadesi. 12 kelimeyi doğru yazdığınızdan emin olun.",
+                    )
+                }
+                return@launch
+            }
+            val saved = withContext(Dispatchers.IO) {
+                runCatching { keyStore.saveEncryptedSeed(phrase) }.isSuccess
+            }
+            if (!saved) {
+                _uiState.update { state ->
+                    state.copy(
+                        restoreInProgress = false,
+                        restoreError = "İfade cihaza kaydedilemedi. Tekrar deneyin.",
+                    )
+                }
+                return@launch
+            }
+            startCore(phrase)
+            _uiState.update { state ->
+                state.copy(restoreInProgress = false, restoreSuccess = true, seedPhrase = null)
+            }
+        }
+    }
+
+    /** Keystore'daki kurtarma ifadesini UI'da gösterim için açar (ekranda görünene kadar deşifre edilmez). */
+    fun revealSeed() {
+        if (_uiState.value.seedPhrase != null) return
+        val seed = runCatching { keyStore.loadEncryptedSeed() }.getOrNull()
+        _uiState.update { it.copy(seedPhrase = seed) }
+    }
+
+    fun hideSeed() {
+        _uiState.update { it.copy(seedPhrase = null) }
     }
 
     fun completeOnboarding() {
@@ -470,7 +555,6 @@ class AppViewModel(filesDir: File) : ViewModel() {
     }
 
     companion object {
-        private const val STUB_DB_KEY_HEX = "0000000000000000000000000000000000000000000000000000000000000000"
         private val ACCOUNT_ID_REGEX = Regex("^[0-9a-fA-F]{64}$")
     }
 }

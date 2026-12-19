@@ -36,9 +36,13 @@
 - [ ] Sesli not dalga formu (Faz 5'e ertelendi)
 
 ## Faz 3 — Kimlik & Şifreli Depolama
-- [ ] Rust Ed25519 kimlik + 12/24 kelimelik BIP-39 kurtarma ifadesi
-- [ ] `HardwareKeyStore.java` (Android Keystore / Biometric ile anahtar sarma)
-- [ ] Şifreli SQLite (SQLCipher) mesaj/sohbet kaydı + `outbox` tablosu
+### Faz 3.1 — Gerçek Ed25519 + BIP-39 + HardwareKeyStore (TAMAMLANDI)
+- [x] Saf Rust kripto crate'leri: `ed25519-dalek` 3.0, `bip39` 3.0, `blake3`, `getrandom` (C/OpenSSL yok, `cargo-ndk` uyumlu)
+- [x] `generate_mnemonic()` (gerçek 12 kelimelik BIP-39) + `validate_mnemonic()` + `identity_from_mnemonic()` (BLAKE3 KDF → Ed25519 `account_id` + `db_key`)
+- [x] `NodeConfig.mnemonic` ile gerçek Ed25519 `account_id()`; deterministik stub kaldırıldı; `PROTOCOL.md` v0.3
+- [x] `HardwareKeyStore.java`: Android Keystore AES-256-GCM ile şifreli seed saklama (`saveEncryptedSeed`/`loadEncryptedSeed`)
+- [x] İlk açılışta otomatik seed üretimi + şifreli kayıt; kurtarma ifadesi kartı (Göster/Gizle/Kopyala) ve "Mevcut 12 Kelime ile Geri Yükle" (Onboarding + Ayarlar)
+- [ ] Şifreli SQLite (SQLCipher) mesaj/sohbet kaydı + `outbox` tablosu (Faz 3.2)
 
 ## Faz 4 — P2P 1-1 Mesajlaşma & E2EE
 - [ ] `iroh` `Endpoint` + `/lucide/dm/1` ALPN
