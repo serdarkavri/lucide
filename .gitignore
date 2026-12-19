@@ -39,3 +39,6 @@ dist/
 Thumbs.db
 *.swp
 *~
+
+# Diger arac isleri
+.commandcode/
