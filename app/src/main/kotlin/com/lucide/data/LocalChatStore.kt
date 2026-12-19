@@ -54,6 +54,12 @@ data class Chat(
     val lastMessage: String? = null,
     val lastMessageAt: Long? = null,
     val ttlSec: Int = 0,
+    /** Faz 5.1: Grup/Kanal gossip topic kimligi (64 hex). */
+    val topicId: String? = null,
+    /** Faz 5.1: Paylasilabilir davet kodu (`lucide-topic://...`). */
+    val inviteCode: String? = null,
+    /** Faz 5.1: Topic olusturanin Account ID'si (kanalda tek yayinci). */
+    val ownerId: String? = null,
 )
 
 data class LocalState(
@@ -131,6 +137,9 @@ class LocalChatStore(filesDir: File) {
                     val lastMessage = item.optString("lastMessage").takeIf { it.isNotBlank() }
                     val lastMessageAt = item.optLong("lastMessageAt", 0L).takeIf { it > 0L }
                     val ttlSec = item.optInt("ttlSec", 0).coerceAtLeast(0)
+                    val topicId = item.optString("topicId").takeIf { it.isNotBlank() }
+                    val inviteCode = item.optString("inviteCode").takeIf { it.isNotBlank() }
+                    val ownerId = item.optString("ownerId").takeIf { it.isNotBlank() }
                     add(
                         Chat(
                             id = id,
@@ -141,6 +150,9 @@ class LocalChatStore(filesDir: File) {
                             lastMessage = lastMessage,
                             lastMessageAt = lastMessageAt,
                             ttlSec = ttlSec,
+                            topicId = topicId,
+                            inviteCode = inviteCode,
+                            ownerId = ownerId,
                         )
                     )
                 }
@@ -223,6 +235,9 @@ class LocalChatStore(filesDir: File) {
                                 chat.lastMessageAt?.let { put("lastMessageAt", it) }
                                 put("ttlSec", chat.ttlSec)
                                 put("createdAt", chat.createdAt)
+                                chat.topicId?.let { put("topicId", it) }
+                                chat.inviteCode?.let { put("inviteCode", it) }
+                                chat.ownerId?.let { put("ownerId", it) }
                             }
                         )
                     }

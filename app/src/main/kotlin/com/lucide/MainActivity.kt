@@ -128,6 +128,7 @@ class MainActivity : ComponentActivity() {
                         onDismissCreate = viewModel::dismissCreateDialog,
                         onClearCreateError = viewModel::clearCreateError,
                         onCreateChat = viewModel::createChat,
+                        onJoinInvite = viewModel::joinByInvite,
                         onOpenSettings = viewModel::openSettings,
                         onRetryCore = viewModel::retryCore,
                         onOpenChat = viewModel::openChat,

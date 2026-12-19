@@ -26,6 +26,7 @@ import uniffi.lucide_core.ChatEvent
 import uniffi.lucide_core.ChatEventListener
 import uniffi.lucide_core.LucideNode
 import uniffi.lucide_core.NodeConfig
+import uniffi.lucide_core.TopicInvite
 import uniffi.lucide_core.TransportMode
 import uniffi.lucide_core.generateMnemonic
 import uniffi.lucide_core.validateMnemonic
@@ -229,6 +230,8 @@ class AppViewModel(private val application: Application) : ViewModel() {
                     onboardingVisible = if (firstBoot) !onboardingSeen else state.onboardingVisible,
                 )
             }
+            // Faz 5.1: kayitli Grup/Kanal topic'lerine yeniden katil.
+            rejoinTopics(loaded.chats)
         } else {
             _uiState.update { state ->
                 val firstBoot = !state.initialized
@@ -273,6 +276,29 @@ class AppViewModel(private val application: Application) : ViewModel() {
                 )
                 val refreshed = LocalChatStore.refreshChatPreviews(chats, messages)
                 _uiState.update { it.copy(chats = refreshed, messages = messages) }
+                persistCurrent()
+            }
+            is ChatEvent.TopicMessageReceived -> {
+                val current = _uiState.value
+                val chat = current.chats.firstOrNull { it.topicId == event.topicId }
+                if (chat == null || chat.topicId == null) return
+                val ttlSec = event.ttlSec.toInt()
+                val message = LocalMessage(
+                    id = UUID.randomUUID().toString(),
+                    chatId = chat.id,
+                    senderId = event.senderId,
+                    body = event.body,
+                    timestampMs = event.timestampMs.toLong(),
+                    replyToId = event.replyTo,
+                    ttlSec = ttlSec,
+                    expiresAtMs = if (ttlSec > 0) event.timestampMs.toLong() + ttlSec * 1000L else null,
+                    status = MessageStatus.DELIVERED,
+                )
+                val messages = LocalChatStore.purgeExpiredMessages(
+                    current.messages + message, System.currentTimeMillis(),
+                )
+                val refreshed = LocalChatStore.refreshChatPreviews(current.chats, messages)
+                _uiState.update { it.copy(messages = messages, chats = refreshed) }
                 persistCurrent()
             }
             is ChatEvent.AckReceived -> {
@@ -464,6 +490,32 @@ class AppViewModel(private val application: Application) : ViewModel() {
             return
         }
 
+        // Grup/Kanal (Faz 5.1): once gercek iroh-gossip topic'i olustur,
+        // ardindan topicId + davet koduyla birlikte yerel sohbeti kaydet.
+        if (kind == ChatKind.GROUP || kind == ChatKind.CHANNEL) {
+            scope.launch {
+                val invite = withContext(Dispatchers.IO) {
+                    val active = synchronized(nodeLock) { node } ?: return@withContext null
+                    runCatching { active.createTopic(input, kind == ChatKind.CHANNEL) }.getOrNull()
+                }
+                if (invite == null) {
+                    _uiState.update { state ->
+                        state.copy(
+                            createError = "Topic oluşturulamadı. Ağ bağlantısını kontrol edip tekrar deneyin.",
+                        )
+                    }
+                    return@launch
+                }
+                val chat = buildTopicChat(kind, input, invite)
+                val updatedChats = withSavedChatFirst(current, chat)
+                _uiState.update { state ->
+                    state.copy(chats = updatedChats, createDialogVisible = false, createError = null)
+                }
+                persistCurrent()
+            }
+            return
+        }
+
         val chat = buildChat(kind, input)
         val saved = current.chats.firstOrNull { it.kind == ChatKind.SAVED }
         val others = current.chats.filter { it.kind != ChatKind.SAVED }
@@ -494,6 +546,105 @@ class AppViewModel(private val application: Application) : ViewModel() {
             }
         }
     }
+
+    /** Faz 5.1: `lucide-topic://...` davet kodu ile Grup/Kanal'a katilir ve sohbeti acar. */
+    fun joinByInvite(rawCode: String) {
+        val code = rawCode.trim()
+        if (code.isEmpty()) {
+            _uiState.update { it.copy(createError = "Davet kodu boş olamaz.") }
+            return
+        }
+        scope.launch {
+            val active = synchronized(nodeLock) { node }
+            if (active == null) {
+                _uiState.update { it.copy(createError = "Core hazır değil. Tekrar deneyin.") }
+                return@launch
+            }
+            val invite = withContext(Dispatchers.IO) {
+                runCatching { active.parseTopicInvite(code) }.getOrNull()
+            }
+            if (invite == null) {
+                _uiState.update { it.copy(createError = "Geçersiz davet kodu.") }
+                return@launch
+            }
+            val joined = withContext(Dispatchers.IO) {
+                runCatching {
+                    active.joinTopic(
+                        invite.topicId,
+                        listOf(invite.ownerId),
+                        invite.ownerId,
+                        invite.isChannel,
+                    )
+                }.isSuccess
+            }
+            if (!joined) {
+                _uiState.update { state ->
+                    state.copy(createError = "Topic'e katılınamadı. Sahip çevrimdışı olabilir.")
+                }
+                return@launch
+            }
+            val current = _uiState.value
+            val existing = current.chats.firstOrNull { it.topicId == invite.topicId }
+            if (existing != null) {
+                _uiState.update { state ->
+                    state.copy(createDialogVisible = false, createError = null, activeChatId = existing.id)
+                }
+                return@launch
+            }
+            val kind = if (invite.isChannel) ChatKind.CHANNEL else ChatKind.GROUP
+            val chat = buildTopicChat(kind, invite.name, invite)
+            val updatedChats = withSavedChatFirst(current, chat)
+            _uiState.update { state ->
+                state.copy(
+                    chats = updatedChats,
+                    createDialogVisible = false,
+                    createError = null,
+                    activeChatId = chat.id,
+                )
+            }
+            persistCurrent()
+        }
+    }
+
+    /** Kayıtlı Grup/Kanal topic'lerine uygulama acilisinda yeniden katilir (idempotent). */
+    private fun rejoinTopics(chats: List<Chat>) {
+        val topics = chats.filter { it.topicId != null && it.ownerId != null }
+        if (topics.isEmpty()) return
+        scope.launch {
+            withContext(Dispatchers.IO) {
+                val active = synchronized(nodeLock) { node } ?: return@withContext
+                topics.forEach { chat ->
+                    runCatching {
+                        active.joinTopic(
+                            chat.topicId!!,
+                            listOf(chat.ownerId!!),
+                            chat.ownerId!!,
+                            chat.kind == ChatKind.CHANNEL,
+                        )
+                    }
+                }
+            }
+        }
+    }
+
+    /** Kayıtlı Mesajlar listenin basinda kalacak sekilde sohbeti ekler. */
+    private fun withSavedChatFirst(current: AppUiState, chat: Chat): List<Chat> {
+        val saved = current.chats.firstOrNull { it.kind == ChatKind.SAVED }
+        val others = current.chats.filter { it.kind != ChatKind.SAVED }
+        return listOfNotNull(saved, chat) + others
+    }
+
+    /** Faz 5.1: Rust topic kaydiyla yerel Grup/Kanal sohbetini kurar. */
+    private fun buildTopicChat(kind: ChatKind, title: String, invite: TopicInvite): Chat =
+        Chat(
+            id = "${if (kind == ChatKind.GROUP) "group" else "channel"}:${UUID.randomUUID()}",
+            title = title,
+            kind = kind,
+            createdAt = System.currentTimeMillis(),
+            topicId = invite.topicId,
+            inviteCode = invite.inviteCode,
+            ownerId = invite.ownerId,
+        )
 
     private fun validateNewChat(kind: ChatKind, input: String, state: AppUiState): String? {
         if (input.isEmpty()) {
@@ -619,6 +770,25 @@ class AppViewModel(private val application: Application) : ViewModel() {
                     markMessageDelivered(message.id)
                 }
                 // Hata durumunda mesaj QUEUED kalir; kullaniciya hata gosterilmez.
+            }
+        }
+
+        // Grup/Kanal (Faz 5.1): gossip topic'ine yayinla; yayin ağa verildiyse
+        // saat ikonu yerine gonderildi isaretine doner. Kanalda owner olmayan
+        // gonderim Rust tarafinda reddedilir, mesaj QUEUED kalir.
+        if (chat.kind == ChatKind.GROUP || chat.kind == ChatKind.CHANNEL) {
+            val topicId = chat.topicId ?: return
+            val remoteReplyTo = validReplyToId?.let { remoteMsgIds[it] }
+            scope.launch {
+                val published = withContext(Dispatchers.IO) {
+                    runCatching {
+                        val active = synchronized(nodeLock) { node } ?: return@runCatching null
+                        active.sendTopicText(topicId, body, remoteReplyTo, ttlSec.toUInt())
+                    }.getOrNull()
+                }
+                if (published != null) {
+                    markMessageDelivered(message.id)
+                }
             }
         }
     }

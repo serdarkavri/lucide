@@ -24,6 +24,10 @@ chacha20poly1305 = { version = "0.11", features = ["zeroize"] }
 # P2P transport (Faz 4): saf Rust QUIC + hole punching + şifreli relay (C/OpenSSL yok).
 # Varsayılan özellikler rustls/ring tabanlıdır; cargo-ndk aarch64-linux-android uyumludur.
 iroh = "1.7"
+# Faz 5.1: iroh-gossip 0.103 (iroh >= 1.4 ile uyumlu, C/OpenSSL yok) — gruplar + imzalı kanallar.
+iroh-gossip = { version = "0.103.0", default-features = false, features = ["net"] }
+bytes = "1"
+futures-lite = "2"
 tokio = { version = "1", features = ["rt-multi-thread", "sync", "time", "io-util", "macros"] }
 serde = { version = "1", features = ["derive"] }
 postcard = { version = "1.2", features = ["alloc"] }

@@ -15,7 +15,8 @@ use std::sync::Arc;
 use zeroize::Zeroizing;
 
 use crate::network::{
-    core_runtime, ChatEventListener, LucideTransport, TransportMode, SEND_TIMEOUT,
+    core_runtime, parse_topic_invite, ChatEventListener, LucideTransport, TopicInvite,
+    TransportMode, SEND_TIMEOUT,
 };
 
 /// ChaCha20-Poly1305 nonce length in bytes (96-bit random nonce).
@@ -159,6 +160,58 @@ impl LucideNode {
     /// Notifies iroh of a potential network change (Wi-Fi <-> mobile switch).
     pub fn on_network_changed(&self) {
         core_runtime().block_on(self.transport.network_change());
+    }
+
+    /// Faz 5.1: Yeni Grup/Kanal topic'i oluşturur ve paylaşılabilir davet
+    /// kodunu döndürür. Oluşturan otomatik owner olur.
+    pub fn create_topic(&self, name: String, is_channel: bool) -> Result<TopicInvite, CoreError> {
+        core_runtime().block_on(self.transport.create_topic(name, is_channel))
+    }
+
+    /// Faz 5.1: `lucide-topic://...` davet kodunu doğrular ve çözümler.
+    /// Ağ erişimi gerektirmez; yalnızca kod içeriğini doğrular.
+    pub fn parse_topic_invite(&self, code: String) -> Result<TopicInvite, CoreError> {
+        parse_topic_invite(&code)
+    }
+
+    /// Faz 5.1: Davet kodundan çözümlenen topic'e katılır (idempotent).
+    /// `bootstrap_peers` en azından owner'ın Account ID'sini içermelidir.
+    pub fn join_topic(
+        &self,
+        topic_id: String,
+        bootstrap_peers: Vec<String>,
+        owner_id: String,
+        is_channel: bool,
+    ) -> Result<(), CoreError> {
+        core_runtime().block_on(
+            self.transport
+                .join_topic(&topic_id, bootstrap_peers, &owner_id, is_channel),
+        )
+    }
+
+    /// Faz 5.1: Topic'e imzalı/doldurulmuş metin yayını gönderir. Kanallarda
+    /// yalnızca owner yayın yapabilir. Başarıda 32 hex `msg_id` döner.
+    pub fn send_topic_text(
+        &self,
+        topic_id: String,
+        text: String,
+        reply_to: Option<String>,
+        ttl_sec: u32,
+    ) -> Result<String, CoreError> {
+        let reply_to = match reply_to {
+            None => None,
+            Some(hex) => {
+                let bytes = crate::identity::hex_decode::<16>(hex.trim()).ok_or_else(|| {
+                    CoreError::Network(format!("invalid reply_to message id: {hex}"))
+                })?;
+                Some(bytes)
+            }
+        };
+        let transport = self.transport.clone();
+        let future = transport.send_topic_text(&topic_id, text, reply_to, ttl_sec);
+        core_runtime()
+            .block_on(tokio::time::timeout(SEND_TIMEOUT, future))
+            .map_err(|_| CoreError::Network("topic broadcast timed out".to_string()))?
     }
 
     /// Gracefully closes the QUIC endpoint and stops all transport tasks.

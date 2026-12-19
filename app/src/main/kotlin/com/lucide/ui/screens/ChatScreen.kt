@@ -160,6 +160,22 @@ fun ChatScreen(
                         fontWeight = FontWeight.Medium,
                     )
                 }
+                // Faz 5.1: Grup/Kanal davet kodunu panoya kopyala.
+                if ((chat.kind == ChatKind.GROUP || chat.kind == ChatKind.CHANNEL) && chat.inviteCode != null) {
+                    IconButton(
+                        onClick = {
+                            copyToClipboard(context, "Lucide davet kodu", chat.inviteCode!!)
+                            Toast.makeText(context, "Davet kodu kopyalandı", Toast.LENGTH_SHORT).show()
+                        },
+                    ) {
+                        Icon(
+                            imageVector = LucideIcons.Copy,
+                            contentDescription = "Daveti Kopyala",
+                            tint = LucidePalette.TextSecondary,
+                            modifier = Modifier.size(19.dp),
+                        )
+                    }
+                }
                 Spacer(Modifier.width(8.dp))
                 Box {
                     val ttlActive = chat.ttlSec > 0
@@ -364,12 +380,38 @@ fun ChatScreen(
                     }
                 }
 
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 10.dp, vertical = 8.dp),
-                    verticalAlignment = Alignment.Bottom,
-                ) {
+                val channelReadOnly =
+                    chat.kind == ChatKind.CHANNEL && chat.ownerId != null && chat.ownerId != ownSenderId
+
+                if (channelReadOnly) {
+                    // Faz 5.1: Kanalda yalnizca sahibi yayin yapabilir.
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 14.dp, vertical = 12.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Icon(
+                            imageVector = LucideIcons.Megaphone,
+                            contentDescription = null,
+                            tint = LucidePalette.TextSecondary,
+                            modifier = Modifier.size(16.dp),
+                        )
+                        Spacer(Modifier.width(9.dp))
+                        Text(
+                            text = "Yalnızca kanal sahibi yayın yapabilir",
+                            color = LucidePalette.TextSecondary,
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.Medium,
+                        )
+                    }
+                } else {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 10.dp, vertical = 8.dp),
+                        verticalAlignment = Alignment.Bottom,
+                    ) {
                     OutlinedTextField(
                         value = input,
                         onValueChange = { input = it },
@@ -419,6 +461,7 @@ fun ChatScreen(
                             modifier = Modifier.size(20.dp),
                         )
                     }
+                }
                 }
             }
         }

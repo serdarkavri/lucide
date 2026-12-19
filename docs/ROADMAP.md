@@ -70,7 +70,13 @@
 - [ ] ACK (okundu) ve çevrimdışı kuyruk / gönüllü şifreli mailbox
 
 ## Faz 5 — Telegram Özellikleri
-- [ ] `iroh-gossip` gruplar ve Ed25519 imzalı P2P kanallar (`/lucide/gossip/1`)
-- [ ] Yanıt, sabitleme, tepki, süreli/kaybolan mesajlar
+### Faz 5.1 — iroh-gossip Grup & Kanal + Davet Kodu (TAMAMLANDI)
+- [x] `iroh-gossip` 0.103 (`iroh` 1.7 uyumlu, C/OpenSSL yok) + tek endpoint üzerinde `/lucide/dm/1` + `/lucide/gossip/1` ALPN çoklaması (`iroh::protocol::Router`)
+- [x] 32 bayt `TopicId` + `lucide-topic://<topic_hex>?peer=<owner>&kind=group|channel&name=<url_encoded>` davet kodu üretimi/çözümü
+- [x] Kanal kuralı: yalnız owner Ed25519 imzalı yayın; aboneler owner olmayan zarfları düşer
+- [x] Grup kuralı: her üye kendi anahtarıyla imzalı yayın; `ChatEvent::TopicMessageReceived`
+- [x] UniFFI: `create_topic` / `parse_topic_invite` / `join_topic` / `send_topic_text` + iki düğümlü gossip entegrasyon testleri
+- [x] Android: FAB "Davet Kodu ile Katıl", otomatik yeniden katılım, üst bar "Davet Kopyala", kanalda owner olmayana salt-okunur bant
+### Faz 5.2 — Medya ve Diğer (SIRADA)
 - [ ] Sesli not dalga formu ve `iroh-blobs` (BLAKE3) dosya transferi (`/lucide/blobs/1`)
 - [ ] Grup Sender Keys → MLS yükseltme yolu

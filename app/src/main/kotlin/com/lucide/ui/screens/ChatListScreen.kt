@@ -71,6 +71,7 @@ fun ChatListScreen(
     onDismissCreate: () -> Unit,
     onClearCreateError: () -> Unit,
     onCreateChat: (ChatKind, String) -> Unit,
+    onJoinInvite: (String) -> Unit,
     onOpenSettings: () -> Unit,
     onRetryCore: () -> Unit,
     onOpenChat: (String) -> Unit,
@@ -250,6 +251,7 @@ fun ChatListScreen(
             onDismiss = onDismissCreate,
             onClearError = onClearCreateError,
             onCreate = onCreateChat,
+            onJoinInvite = onJoinInvite,
         )
     }
 }
@@ -488,8 +490,10 @@ private fun CreateChatDialog(
     onDismiss: () -> Unit,
     onClearError: () -> Unit,
     onCreate: (ChatKind, String) -> Unit,
+    onJoinInvite: (String) -> Unit,
 ) {
     var kind by remember { mutableStateOf(ChatKind.CONTACT) }
+    var inviteMode by remember { mutableStateOf(false) }
     var input by remember { mutableStateOf("") }
     val options = listOf(
         ChatKind.CONTACT to "Kişi",
@@ -516,7 +520,7 @@ private fun CreateChatDialog(
             Column(modifier = Modifier.fillMaxWidth()) {
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     options.forEach { (option, label) ->
-                        val selected = kind == option
+                        val selected = !inviteMode && kind == option
                         Box(
                             modifier = Modifier
                                 .weight(1f)
@@ -524,6 +528,7 @@ private fun CreateChatDialog(
                                 .background(if (selected) LucidePalette.Accent else LucidePalette.SurfaceVariant)
                                 .clickable {
                                     kind = option
+                                    inviteMode = false
                                     input = ""
                                     onClearError()
                                 }
@@ -538,14 +543,39 @@ private fun CreateChatDialog(
                             )
                         }
                     }
+                    val inviteSelected = inviteMode
+                    Box(
+                        modifier = Modifier
+                            .weight(1f)
+                            .clip(RoundedCornerShape(10.dp))
+                            .background(if (inviteSelected) LucidePalette.Accent else LucidePalette.SurfaceVariant)
+                            .clickable {
+                                inviteMode = true
+                                input = ""
+                                onClearError()
+                            }
+                            .padding(vertical = 10.dp),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Text(
+                            text = "Davet",
+                            color = if (inviteSelected) LucidePalette.OnAccent else LucidePalette.TextSecondary,
+                            fontSize = 13.sp,
+                            fontWeight = FontWeight.SemiBold,
+                        )
+                    }
                 }
                 Spacer(Modifier.height(16.dp))
                 Text(
-                    text = when (kind) {
-                        ChatKind.CONTACT -> "Kişinin Account ID'si"
-                        ChatKind.GROUP -> "Grup adı"
-                        ChatKind.CHANNEL -> "Kanal adı"
-                        ChatKind.SAVED -> ""
+                    text = if (inviteMode) {
+                        "Davet kodu"
+                    } else {
+                        when (kind) {
+                            ChatKind.CONTACT -> "Kişinin Account ID'si"
+                            ChatKind.GROUP -> "Grup adı"
+                            ChatKind.CHANNEL -> "Kanal adı"
+                            ChatKind.SAVED -> ""
+                        }
                     },
                     color = LucidePalette.TextSecondary,
                     fontSize = 12.sp,
@@ -561,11 +591,15 @@ private fun CreateChatDialog(
                     modifier = Modifier.fillMaxWidth(),
                     placeholder = {
                         Text(
-                            text = when (kind) {
-                                ChatKind.CONTACT -> "64 karakter hex Account ID"
-                                ChatKind.GROUP -> "Örn. Aile"
-                                ChatKind.CHANNEL -> "Örn. Lucide Duyuru"
-                                ChatKind.SAVED -> ""
+                            text = if (inviteMode) {
+                                "lucide-topic://…"
+                            } else {
+                                when (kind) {
+                                    ChatKind.CONTACT -> "64 karakter hex Account ID"
+                                    ChatKind.GROUP -> "Örn. Aile"
+                                    ChatKind.CHANNEL -> "Örn. Lucide Duyuru"
+                                    ChatKind.SAVED -> ""
+                                }
                             },
                             color = LucidePalette.TextSecondary,
                             fontSize = 13.sp,
@@ -576,14 +610,22 @@ private fun CreateChatDialog(
                     shape = RoundedCornerShape(12.dp),
                     textStyle = TextStyle(
                         color = LucidePalette.TextPrimary,
-                        fontSize = if (kind == ChatKind.CONTACT) 13.sp else 15.sp,
-                        fontFamily = if (kind == ChatKind.CONTACT) FontFamily.Monospace else FontFamily.SansSerif,
+                        fontSize = if (!inviteMode && kind == ChatKind.CONTACT) 13.sp else 15.sp,
+                        fontFamily = if (!inviteMode && kind == ChatKind.CONTACT) FontFamily.Monospace else FontFamily.SansSerif,
                     ),
                 )
-                if (kind == ChatKind.CONTACT && error == null) {
+                if (!inviteMode && kind == ChatKind.CONTACT && error == null) {
                     Spacer(Modifier.height(6.dp))
                     Text(
                         text = "Kişinin 64 karakterlik Lucide Account ID'si.",
+                        color = LucidePalette.TextSecondary,
+                        fontSize = 11.sp,
+                    )
+                }
+                if (inviteMode && error == null) {
+                    Spacer(Modifier.height(6.dp))
+                    Text(
+                        text = "Grup veya kanal davet kodunu yapıştırın; katılınca sohbet otomatik açılır.",
                         color = LucidePalette.TextSecondary,
                         fontSize = 11.sp,
                     )
@@ -601,16 +643,21 @@ private fun CreateChatDialog(
         },
         confirmButton = {
             Button(
-                onClick = { onCreate(kind, input) },
+                onClick = {
+                    if (inviteMode) onJoinInvite(input) else onCreate(kind, input)
+                },
                 shape = RoundedCornerShape(12.dp),
             ) {
                 Icon(
-                    imageVector = LucideIcons.Plus,
+                    imageVector = if (inviteMode) LucideIcons.User else LucideIcons.Plus,
                     contentDescription = null,
                     modifier = Modifier.size(18.dp),
                 )
                 Spacer(Modifier.width(6.dp))
-                Text(text = "Oluştur", fontWeight = FontWeight.SemiBold)
+                Text(
+                    text = if (inviteMode) "Katıl" else "Oluştur",
+                    fontWeight = FontWeight.SemiBold,
+                )
             }
         },
         dismissButton = {

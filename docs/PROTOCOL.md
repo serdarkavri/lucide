@@ -1,4 +1,4 @@
-# PROTOCOL.md — Lucide Yüksek Güvenlikli P2P Teknik Sözleşmesi (v0.5)
+# PROTOCOL.md — Lucide Yüksek Güvenlikli P2P Teknik Sözleşmesi (v0.6)
 
 Bu belge **Lucide** projesinin `rust-core` (`lucide_core`), `bridge` (Java) ve `app` (Kotlin/Compose) katmanları arasındaki **dondurulmuş kriptografi, taşıma ve FFI sözleşmesidir**. DeepSeek / OpenCode ile kod yazarken bu dosyadaki ALPN adları, kripto ilkeleri, veri yapıları ve UniFFI imzaları esas alınır; sözleşme güncellenmeden çağrı tarafı değiştirilmez.
 
@@ -40,7 +40,7 @@ Kendi kripto protokolümüzü sıfırdan icat etmek yerine **bağımsız denetim
 | ALPN | Alt Sistem | Sorumluluk |
 | :--- | :--- | :--- |
 | `/lucide/dm/1` | QUIC Bi-Stream | 1-1 PQ-Hibrit + `vodozemac` E2EE zarflar, ACK, yazıyor bilgisi, süreli mesaj |
-| `/lucide/gossip/1` | `iroh-gossip` | Megolm/MLS grupları ve Ed25519 imzalı P2P kanallar |
+| `/lucide/gossip/1` | `iroh-gossip` | Gruplar (üye imzalı yayın) ve Ed25519 imzalı P2P kanallar (yalnız owner yayın) |
 | `/lucide/blobs/1` | `iroh-blobs` (BLAKE3) | Şifreli fotoğraf, video, sesli not ve parçalı dosya transferi |
 
 ### IP Gizlilik Modları (`TransportMode`)
@@ -120,8 +120,17 @@ pub struct NodeConfig {
 pub enum ChatEvent {
     PeerStatusChanged { peer_id: String, online: bool },
     MessageReceived { sender_id: String, msg_id: String, text: String, reply_to: Option<String>, timestamp_ms: u64, ttl_sec: u32 },
+    TopicMessageReceived { topic_id: String, msg_id: String, sender_id: String, body: String, reply_to: Option<String>, timestamp_ms: u64, ttl_sec: u32 },
     AckReceived { msg_id: String, delivered: bool },
     Error { message: String },
+}
+
+pub struct TopicInvite {
+    pub topic_id: String,     // 64 hex (32 bayt gossip TopicId)
+    pub invite_code: String,  // lucide-topic://<topic_hex>?peer=<owner_id>&kind=group|channel&name=<url_encoded>
+    pub owner_id: String,     // kanallarda tek meşru yayıncı
+    pub is_channel: bool,
+    pub name: String,
 }
 
 // UniFFI callback interface (Kotlin ChatEventListener uygular):
@@ -140,8 +149,11 @@ pub enum ChatEvent {
 // LucideNode::decrypt_local_data(&self, ciphertext: Vec<u8>) -> Result<Vec<u8>, CoreError>
 // LucideNode::safety_number(&self, peer_id: String) -> Result<String, CoreError>  (Faz 4.2)
 // LucideNode::send_text(&self, peer_id: String, text: String, reply_to: Option<String>, ttl_sec: u32) -> Result<String, CoreError>
+// LucideNode::create_topic(&self, name: String, is_channel: bool) -> Result<TopicInvite, CoreError>   (Faz 5.1)
+// LucideNode::parse_topic_invite(&self, code: String) -> Result<TopicInvite, CoreError>               (Faz 5.1)
+// LucideNode::join_topic(&self, topic_id: String, bootstrap_peers: Vec<String>, owner_id: String, is_channel: bool) -> Result<(), CoreError>  (Faz 5.1)
+// LucideNode::send_topic_text(&self, topic_id: String, text: String, reply_to: Option<String>, ttl_sec: u32) -> Result<String, CoreError>      (Faz 5.1)
 // LucideNode::send_blob(&self, peer_id: String, file_path: String, mime: String) -> Result<String, CoreError>  (Faz 5)
-// LucideNode::join_topic(&self, topic_id: String, bootstrap_peers: Vec<String>) -> Result<(), CoreError>  (Faz 5)
 // LucideNode::on_network_changed(&self)
 // LucideNode::p2p_status(&self) -> String
 // LucideNode::transport_mode(&self) -> TransportMode
@@ -157,6 +169,15 @@ pub enum ChatEvent {
 - `p2p_status()` tek satır tanı döndürür: bağlıysa aktif relay URL'si, değilse kısa hata nedeni (ör. `DirectP2p · relay: https://...` / `RelayOnly · relay yok · <kısa neden>`).
 - `on_network_changed`: Android `P2PForegroundService` (`ConnectivityManager.NetworkCallback`) Wi-Fi ↔ 4.5G/5G geçişlerinde tetikler; Rust tarafı `Endpoint::network_change()` çağırır. Ayarlar'daki "Yenile" butonu aynı yolu kullanır.
 - Android DNS: `/etc/resolv.conf` yoktur; `JNI_OnLoad` → `install_android_jni_context` sistem DNS adlarını JNI üzerinden sağlar, `DnsResolver` Cloudflare/Google DoH yedekleriyle kurulur.
+
+### Faz 5.1 Canlı Gossip Semantiği (Grup + Kanal)
+- **Çoklama:** Tek `iroh::Endpoint` üzerinde `iroh::protocol::Router` ile `/lucide/dm/1` (DM bi-stream handler) ve `/lucide/gossip/1` (`iroh-gossip` 0.103 aktörü, `max_message_size = MAX_FRAME`) birlikte çalışır; endpoint kabul döngüsünü Router devralır, `Endpoint::accept()` çağrılmaz.
+- **TopicId:** Her Grup/Kanal için 32 bayt rastgele `TopicId` (64 hex). Gossip katılımı `bootstrap_peers` (en az owner Account ID'si) ile başlar; adres çözümü endpoint'in n0 DNS adres arama servislerinden yapılır.
+- **Davet Kodu:** `lucide-topic://<topic_hex>?peer=<owner_account_id>&kind=group|channel&name=<url_encoded>`; `parse_topic_invite` kodu doğrular (hex uzunlukları, Ed25519 açık anahtar, kind, %XX-kodlu UTF-8 ad) ve çözümler. Oluşturan kodla birlikte `topicId` + `ownerId` + `isChannel` döner.
+- **Wire format:** Topic yayınları DM ile aynı `EnvelopeV1` çerçevesini kullanır; `recipient_id` alanı `topic_id` baytlarını taşır. Alıcı önce imzayı ve `recipient_id == topic_id` koşulunu doğrular.
+- **Kanal kuralı:** Kanal mesajları yalnızca oluşturanın (owner) Ed25519 anahtarıyla imzalanır; aboneler `sender_id == owner_id` kontrolünü yapar, sahte/izinsiz zarfları düşer. `send_topic_text` owner olmayan abonede `CoreError::Network` döner (Kotlin UI yazma kutusu yerine salt-okunur bant gösterir).
+- **Grup kuralı:** Katılan her üye kendi Ed25519 anahtarıyla imzalı mesaj yayınlar; doğrulanmış yayınlar tüm bağlı üyelere `ChatEvent::TopicMessageReceived { topic_id, msg_id, sender_id, body, reply_to, timestamp_ms, ttl_sec }` olarak düşer.
+- **Yeniden katılım:** Kotlin, Grup/Kanal kayıtlarında `topicId`/`inviteCode`/`ownerId` saklar; uygulama açılışında kayıtlı topic'lere `join_topic` ile otomatik (idempotent) yeniden katılır.
 
 ### Yerel Şifreli Depolama (`v0.4` — Faz 3.2)
 - `LucideNode`, başlatmada mnemonic'ten türetilen 32 baytlık `db_key`'i `Zeroizing<[u8; 32]>` olarak tutar; mnemonic'i saklamaz ve başlatma sonunda bellekten siler.

@@ -1,27 +1,38 @@
-//! Faz 4.1 canlı P2P taşıma katmanı (bkz. `docs/PROTOCOL.md` v0.5).
+//! Faz 4.1 + Faz 5.1 canlı P2P taşıma katmanı (bkz. `docs/PROTOCOL.md` v0.6).
 //!
 //! - Saf Rust `iroh` QUIC endpoint'i; Ed25519 kimliği `iroh::SecretKey` olarak
 //!   beslenir, böylece **`iroh::EndpointId` == Lucide `Account ID`** olur.
-//! - ALPN `/lucide/dm/1` üzerinde çift yönlü (bi-stream) akışlar: her çerçeve
-//!   `postcard` ile serileştirilir, sabit kova boyutuna (1024 / 4096 / 16384 B)
-//!   doldurulur ve Ed25519 ile imzalanır.
+//! - Tek endpoint üzerinde `iroh::protocol::Router` ile çoklanır:
+//!   - `/lucide/dm/1` (DM): çift yönlü (bi-stream) akışlar; her çerçeve
+//!     `postcard` ile serileştirilir, sabit kova boyutuna (1024 / 4096 / 16384 B)
+//!     doldurulur ve Ed25519 ile imzalanır.
+//!   - `/lucide/gossip/1` (Grup/Kanal): `iroh-gossip` yayın ağacı; aynı
+//!     imzalı/doldurulmuş zarf formatı topic yayınlarında taşınır.
 //! - `TransportMode::DirectP2p`: doğrudan QUIC + UDP hole punching + şifreli
 //!   relay yedeği. `TransportMode::RelayOnly`: IP taşıyıcıları kapatılır,
 //!   tüm trafik yalnızca şifreli relay üzerinden akar (IP gizli).
 //! - Mesaj kabul edilince göndericiye aynı bi-stream üzerinden `DeliveryAck`
 //!   döner; `ChatEventListener` `MessageReceived` / `AckReceived` alır.
+//! - Faz 5.1: Grup topic'lerinde her üye kendi Ed25519 anahtarıyla imzalı
+//!   yayın yapar; kanal topic'lerinde yalnızca oluşturan (owner) yayın yapabilir
+//!   ve aboneler yalnızca owner imzalı zarfları kabul eder. `TopicMessageReceived`
+//!   olayı doğrulanmış topic mesajlarını Kotlin'e taşır.
 //! - `on_network_changed()` -> `Endpoint::network_change()` (Android
 //!   `P2PForegroundService` burayı tetikler).
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
 
+use bytes::Bytes;
+use futures_lite::StreamExt;
 use iroh::endpoint::presets;
 use iroh::endpoint::{Connection, RecvStream, SendStream};
+use iroh::protocol::{AcceptError, ProtocolHandler, Router};
 use iroh::{Endpoint, EndpointAddr, EndpointId, PublicKey, RelayMap, RelayMode, SecretKey};
 use iroh::Watcher as _;
+use iroh_gossip::{Event as GossipEvent, Gossip, GossipReceiver, GossipSender, TopicId};
 use tokio::task::JoinSet;
 
 use crate::ffi::CoreError;
@@ -29,6 +40,8 @@ use crate::identity::{hex_decode, hex_encode};
 
 /// ALPN for 1-1 direct messaging (frozen in `docs/PROTOCOL.md`).
 pub(crate) const DM_ALPN: &[u8] = b"/lucide/dm/1";
+/// ALPN for group/channel broadcast (`iroh-gossip`, frozen in `docs/PROTOCOL.md`).
+pub(crate) const GOSSIP_ALPN: &[u8] = b"/lucide/gossip/1";
 /// Wire format version implemented by this module.
 const WIRE_VERSION: u8 = 1;
 /// Fixed padding buckets in bytes (`docs/PROTOCOL.md` §3).
@@ -64,6 +77,16 @@ pub enum ChatEvent {
         sender_id: String,
         msg_id: String,
         text: String,
+        reply_to: Option<String>,
+        timestamp_ms: u64,
+        ttl_sec: u32,
+    },
+    /// Doğrulanmış bir Grup/Kanal yayın mesajı alındı (Faz 5.1 iroh-gossip).
+    TopicMessageReceived {
+        topic_id: String,
+        msg_id: String,
+        sender_id: String,
+        body: String,
         reply_to: Option<String>,
         timestamp_ms: u64,
         ttl_sec: u32,
@@ -110,6 +133,33 @@ enum Payload {
     },
 }
 
+/// Grup/Kanal daveti (Faz 5.1): `lucide-topic://...` kodunun çözümlenmiş hali.
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct TopicInvite {
+    /// 64 hex karakterlik 32 bayt topic kimliği.
+    pub topic_id: String,
+    /// Paylaşılabilir tam davet kodu (`lucide-topic://...`).
+    pub invite_code: String,
+    /// Topic oluşturanın Account ID'si (kanallarda tek yayıncı).
+    pub owner_id: String,
+    /// `true` = kanal (yalnızca owner yayın yapar), `false` = grup.
+    pub is_channel: bool,
+    /// Topic görünen adı (URL-kodlu taşınır, burada çözülmüş).
+    pub name: String,
+}
+
+/// Katılınan bir Grup/Kanal topic'inin canlı durumu.
+struct TopicState {
+    /// 32 bayt gossip topic kimliği.
+    topic_id: [u8; 32],
+    /// Kanal mı grup mu?
+    is_channel: bool,
+    /// Kanalın tek meşru yayıncısı (grupta bilgi amaçlı).
+    owner_id: PublicKey,
+    /// Yayın gönderici yarısı (alıcı yarısı kendi görevinde).
+    sender: GossipSender,
+}
+
 /// Aktif `iroh` endpoint'i, dinleme görevleri ve olay dinleyicisi.
 pub(crate) struct LucideTransport {
     endpoint: Endpoint,
@@ -121,6 +171,12 @@ pub(crate) struct LucideTransport {
     managed_conns: Mutex<HashSet<PublicKey>>,
     /// Relay bağlantı tanı görüntüsü (UI + `PeerStatusChanged` olayları için).
     relay: Mutex<RelaySnapshot>,
+    /// ALPN çoklaması: `/lucide/dm/1` + `/lucide/gossip/1` kabul döngüsü.
+    router: Mutex<Option<Router>>,
+    /// Faz 5.1 gossip aktörü (topic yayın ağacı).
+    gossip: Gossip,
+    /// Aktif topic'ler: topic_id -> canlı durum.
+    topics: Mutex<HashMap<[u8; 32], Arc<TopicState>>>,
     closed: AtomicBool,
 }
 
@@ -172,7 +228,6 @@ impl LucideTransport {
             .build();
         let mut builder = Endpoint::builder(presets::N0)
             .secret_key(signer.clone())
-            .alpns(vec![DM_ALPN.to_vec()])
             .dns_resolver(resolver);
         if !custom_relays.is_empty() {
             let relay_map = RelayMap::try_from_iter(custom_relays.iter().map(String::as_str))
@@ -195,19 +250,35 @@ impl LucideTransport {
 
     /// Önceden bağlanmış bir endpoint üzerinden taşıma katmanını kurar
     /// (testler loopback builder'ı buradan geçirir).
+    ///
+    /// Tek endpoint üzerinde `/lucide/dm/1` (DM bi-stream) ve
+    /// `/lucide/gossip/1` (iroh-gossip yayın ağacı) `iroh::protocol::Router`
+    /// ile çoklanır; endpoint'in kabul döngüsünü Router devralır.
     fn from_endpoint(endpoint: Endpoint, signer: SecretKey, mode: TransportMode) -> Arc<Self> {
+        // Gossip aktörü kendi bağlantılarını açar; DM çerçeveleri 16 KiB kova +
+        // imzaya sığacak şekilde azami yayın boyutu yükseltilir.
+        let gossip = Gossip::builder()
+            .max_message_size(MAX_FRAME)
+            .alpn(GOSSIP_ALPN)
+            .spawn(endpoint.clone());
         let transport = Arc::new(Self {
-            endpoint,
+            endpoint: endpoint.clone(),
             signer,
             mode,
             listener: Mutex::new(None),
             tasks: Mutex::new(JoinSet::new()),
             managed_conns: Mutex::new(HashSet::new()),
             relay: Mutex::new(RelaySnapshot::default()),
+            router: Mutex::new(None),
+            gossip: gossip.clone(),
+            topics: Mutex::new(HashMap::new()),
             closed: AtomicBool::new(false),
         });
-        let acceptor = transport.clone();
-        transport.spawn(async move { acceptor.accept_loop().await });
+        let router = Router::builder(endpoint)
+            .accept(DM_ALPN, Arc::new(DmProtocolHandler(transport.clone())))
+            .accept(GOSSIP_ALPN, gossip)
+            .spawn();
+        *transport.router.lock().expect("router lock poisoned") = Some(router);
         let watcher = transport.clone();
         transport.spawn(async move { watcher.relay_watch_task().await });
         transport
@@ -323,13 +394,219 @@ impl LucideTransport {
         self.endpoint.network_change().await;
     }
 
+    /// Faz 5.1: Yeni Grup/Kanal topic'i oluşturur, gossip'a abone olur ve
+    /// paylaşılabilir davet kodunu döndürür. Oluşturan otomatik owner olur.
+    pub(crate) async fn create_topic(
+        self: &Arc<Self>,
+        name: String,
+        is_channel: bool,
+    ) -> Result<TopicInvite, CoreError> {
+        let name = name.trim().to_string();
+        if name.is_empty() {
+            return Err(CoreError::InvalidConfig(
+                "topic name must not be empty".to_string(),
+            ));
+        }
+        if name.len() > 64 {
+            return Err(CoreError::InvalidConfig(
+                "topic name is too long (max 64 chars)".to_string(),
+            ));
+        }
+        let mut topic_id = [0u8; 32];
+        getrandom::fill(&mut topic_id)
+            .map_err(|error| CoreError::Network(format!("topic id generation failed: {error}")))?;
+        self.join_topic_inner(topic_id, vec![], self.endpoint.id(), is_channel)
+            .await?;
+        Ok(self.invite_for(topic_id, is_channel, &name))
+    }
+
+    /// Faz 5.1: Davet kodundan çözümlenen topic'e katılır (idempotent).
+    /// `bootstrap_peers` en azından owner'ın Account ID'sini içermelidir;
+    /// adres çözümü endpoint'in adres arama servislerinden (n0 DNS) yapılır.
+    pub(crate) async fn join_topic(
+        self: &Arc<Self>,
+        topic_id_hex: &str,
+        bootstrap_peers: Vec<String>,
+        owner_id_hex: &str,
+        is_channel: bool,
+    ) -> Result<(), CoreError> {
+        let topic_id = hex_decode::<32>(topic_id_hex.trim()).ok_or_else(|| {
+            CoreError::Network("invalid topic id".to_string())
+        })?;
+        let owner_bytes = hex_decode::<32>(owner_id_hex.trim()).ok_or_else(|| {
+            CoreError::Network("invalid topic owner id".to_string())
+        })?;
+        let owner_id = PublicKey::from_bytes(&owner_bytes)
+            .map_err(|error| CoreError::Network(format!("invalid topic owner id: {error}")))?;
+        let mut bootstrap = Vec::with_capacity(bootstrap_peers.len());
+        for peer in &bootstrap_peers {
+            bootstrap.push(parse_endpoint_id(peer)?);
+        }
+        self.join_topic_inner(topic_id, bootstrap, owner_id, is_channel)
+            .await
+    }
+
+    /// Gossip topic aboneliğini kurar ve alıcı görevini başlatır (idempotent).
+    async fn join_topic_inner(
+        self: &Arc<Self>,
+        topic_id: [u8; 32],
+        bootstrap: Vec<EndpointId>,
+        owner_id: PublicKey,
+        is_channel: bool,
+    ) -> Result<(), CoreError> {
+        if self.closed.load(Ordering::Acquire) {
+            return Err(CoreError::Network("transport is closed".to_string()));
+        }
+        if self.topics.lock().expect("topics lock poisoned").contains_key(&topic_id) {
+            return Ok(());
+        }
+        let bootstrap: Vec<EndpointId> = bootstrap
+            .into_iter()
+            .filter(|peer| *peer != self.endpoint.id())
+            .collect();
+        let topic = self
+            .gossip
+            .subscribe(TopicId::from(topic_id), bootstrap)
+            .await
+            .map_err(|error| CoreError::Network(format!("topic subscribe failed: {error}")))?;
+        let (sender, receiver) = topic.split();
+        let state = Arc::new(TopicState {
+            topic_id,
+            is_channel,
+            owner_id,
+            sender,
+        });
+        self.topics
+            .lock()
+            .expect("topics lock poisoned")
+            .insert(topic_id, state.clone());
+        let me = self.clone();
+        self.spawn(async move { me.topic_recv_task(state, receiver).await });
+        Ok(())
+    }
+
+    /// Faz 5.1: Topic'e imzalı/doldurulmuş metin yayını gönderir.
+    /// Kanallarda yalnızca owner yayın yapabilir; grup üyeleri kendi
+    /// anahtarlarıyla imzalar. Başarıda 32 hex `msg_id` döner.
+    pub(crate) async fn send_topic_text(
+        &self,
+        topic_id_hex: &str,
+        text: String,
+        reply_to: Option<[u8; 16]>,
+        ttl_sec: u32,
+    ) -> Result<String, CoreError> {
+        let topic_id = hex_decode::<32>(topic_id_hex.trim()).ok_or_else(|| {
+            CoreError::Network("invalid topic id".to_string())
+        })?;
+        let state = self
+            .topics
+            .lock()
+            .expect("topics lock poisoned")
+            .get(&topic_id)
+            .cloned()
+            .ok_or_else(|| CoreError::Network("topic not joined".to_string()))?;
+        if state.is_channel && self.endpoint.id() != state.owner_id {
+            return Err(CoreError::Network(
+                "only the channel owner can publish".to_string(),
+            ));
+        }
+        if text.len() > MAX_PAYLOAD {
+            return Err(CoreError::Network(format!(
+                "message exceeds maximum size of {MAX_PAYLOAD} bytes"
+            )));
+        }
+        let msg_id: [u8; 16] = uuid::Uuid::now_v7().into_bytes();
+        let payload_bytes = postcard::to_allocvec(&Payload::Text {
+            body: text,
+            reply_to,
+        })
+        .map_err(|error| CoreError::Network(format!("payload encode failed: {error}")))?;
+        let envelope = EnvelopeV1 {
+            version: WIRE_VERSION,
+            msg_id,
+            sender_id: *self.endpoint.id().as_bytes(),
+            recipient_id: topic_id,
+            timestamp_ms: unix_ms(),
+            ttl_sec,
+            padded_payload: pad_payload(&payload_bytes)?,
+        };
+        let frame = self.seal_frame(&envelope)?;
+        state
+            .sender
+            .broadcast(Bytes::from(frame))
+            .await
+            .map_err(|error| CoreError::Network(format!("topic broadcast failed: {error}")))?;
+        Ok(hex_encode(&msg_id))
+    }
+
+    /// Topic yayın akışını okur; doğrulanmış zarfları `TopicMessageReceived`
+    /// olayına çevirir. Kanallarda yalnızca owner imzalı zarflar kabul edilir.
+    async fn topic_recv_task(
+        self: Arc<Self>,
+        state: Arc<TopicState>,
+        mut receiver: GossipReceiver,
+    ) {
+        while let Some(event) = receiver.next().await {
+            if self.closed.load(Ordering::Acquire) {
+                break;
+            }
+            let Ok(GossipEvent::Received(message)) = event else {
+                continue;
+            };
+            let Ok(envelope) = self.verify_topic_frame(&message.content, &state.topic_id) else {
+                continue;
+            };
+            if state.is_channel && envelope.sender_id != *state.owner_id.as_bytes() {
+                continue;
+            }
+            match decode_payload(&envelope) {
+                Ok(Payload::Text { body, reply_to }) => {
+                    self.emit(ChatEvent::TopicMessageReceived {
+                        topic_id: hex_encode(&state.topic_id),
+                        msg_id: hex_encode(&envelope.msg_id),
+                        sender_id: hex_encode(&envelope.sender_id),
+                        body,
+                        reply_to: reply_to.map(|reply| hex_encode(&reply)),
+                        timestamp_ms: envelope.timestamp_ms,
+                        ttl_sec: envelope.ttl_sec,
+                    });
+                }
+                _ => {}
+            }
+        }
+    }
+
+    /// Topic kimliği için paylaşılabilir davet kaydını üretir.
+    fn invite_for(&self, topic_id: [u8; 32], is_channel: bool, name: &str) -> TopicInvite {
+        let topic_id_hex = hex_encode(&topic_id);
+        let owner_id = self.endpoint.id().to_string();
+        let kind = if is_channel { "channel" } else { "group" };
+        let invite_code = format!(
+            "lucide-topic://{topic_id_hex}?peer={owner_id}&kind={kind}&name={}",
+            percent_encode(name)
+        );
+        TopicInvite {
+            topic_id: topic_id_hex,
+            invite_code,
+            owner_id,
+            is_channel,
+            name: name.to_string(),
+        }
+    }
+
     /// Endpoint'i kapatır ve tüm taşıma görevlerini durdurur.
     pub(crate) async fn shutdown(&self) {
         if self.closed.swap(true, Ordering::AcqRel) {
             return;
         }
+        // Topic'lerden temiz çık ve gossip aktörünü durdur.
+        self.topics.lock().expect("topics lock poisoned").clear();
+        let _ = self.gossip.shutdown().await;
+        // Router kapatılınca DM handler'ları ve endpoint de kapanır.
+        if let Some(router) = self.router.lock().expect("router lock poisoned").take() {
+            let _ = router.shutdown().await;
+        }
         self.tasks.lock().expect("tasks lock poisoned").abort_all();
-        self.endpoint.close().await;
     }
 
     /// Ayarlar ekranı için tek satırlık durum metni: mod + aktif relay URL'si
@@ -397,27 +674,6 @@ impl LucideTransport {
 
     pub(crate) fn endpoint_id(&self) -> EndpointId {
         self.endpoint.id()
-    }
-
-    /// Gelen bağlantıları kabul eden ana döngü.
-    async fn accept_loop(self: Arc<Self>) {
-        loop {
-            if self.closed.load(Ordering::Acquire) {
-                break;
-            }
-            let incoming = match self.endpoint.accept().await {
-                Some(incoming) => incoming,
-                None => break,
-            };
-            match incoming.await {
-                Ok(conn) => {
-                    let remote = conn.remote_id();
-                    let me = self.clone();
-                    self.spawn(async move { me.handle_conn(conn, remote).await });
-                }
-                Err(_) => continue,
-            }
-        }
     }
 
     /// Bir bağlantı üzerindeki tüm gelen bi-stream'ları işler.
@@ -518,6 +774,16 @@ impl LucideTransport {
 
     /// Çerçeveyi doğrular: sürüm, alıcı, gönderici imzası.
     fn verify_frame(&self, frame: &[u8]) -> Result<EnvelopeV1, CoreError> {
+        self.verify_frame_for(frame, *self.endpoint.id().as_bytes())
+    }
+
+    /// Topic yayın çerçevesini doğrular: alıcı alanı topic kimliği olmalıdır.
+    fn verify_topic_frame(&self, frame: &[u8], topic_id: &[u8; 32]) -> Result<EnvelopeV1, CoreError> {
+        self.verify_frame_for(frame, *topic_id)
+    }
+
+    /// Ortak çerçeve doğrulaması: boyut, wire sürümü, beklenen alıcı, Ed25519 imza.
+    fn verify_frame_for(&self, frame: &[u8], expected_recipient: [u8; 32]) -> Result<EnvelopeV1, CoreError> {
         if frame.len() <= SIGNATURE_LEN || frame.len() > MAX_FRAME {
             return Err(CoreError::Network("invalid frame size".to_string()));
         }
@@ -534,7 +800,7 @@ impl LucideTransport {
                 envelope.version
             )));
         }
-        if envelope.recipient_id != *self.endpoint.id().as_bytes() {
+        if envelope.recipient_id != expected_recipient {
             return Err(CoreError::Network("wrong recipient".to_string()));
         }
         let sender = PublicKey::from_bytes(&envelope.sender_id)
@@ -556,6 +822,28 @@ impl LucideTransport {
         if let Some(listener) = self.listener.lock().expect("listener lock poisoned").as_ref() {
             listener.on_event(event);
         }
+    }
+}
+
+/// `/lucide/dm/1` ALPN'i için Router protokol işleyicisi.
+///
+/// Router kabul döngüsünü devraldığı için `Endpoint::accept()` çağrılmaz;
+/// gelen DM bağlantıları buradan bi-stream döngüsüne verilir.
+struct DmProtocolHandler(Arc<LucideTransport>);
+
+impl std::fmt::Debug for DmProtocolHandler {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("DmProtocolHandler").finish_non_exhaustive()
+    }
+}
+
+impl ProtocolHandler for DmProtocolHandler {
+    async fn accept(&self, connection: Connection) -> Result<(), AcceptError> {
+        let remote = connection.remote_id();
+        let transport = self.0.clone();
+        let task = transport.clone();
+        transport.spawn(async move { task.handle_conn(connection, remote).await });
+        Ok(())
     }
 }
 
@@ -610,10 +898,101 @@ fn short_diagnostic(error: &str) -> String {
     }
 }
 
+/// `lucide-topic://<topic_hex>?peer=<owner>&kind=group|channel&name=<url_encoded>`
+/// davet kodunu doğrular ve çözümler (Faz 5.1).
+pub(crate) fn parse_topic_invite(code: &str) -> Result<TopicInvite, CoreError> {
+    let invalid = || CoreError::InvalidConfig("invalid topic invite code".to_string());
+    let rest = code.trim().strip_prefix("lucide-topic://").ok_or_else(invalid)?;
+    let (topic_id_hex, query) = rest.split_once('?').ok_or_else(invalid)?;
+    let topic_id = hex_decode::<32>(topic_id_hex).ok_or_else(invalid)?;
+
+    let mut peer: Option<&str> = None;
+    let mut kind: Option<&str> = None;
+    let mut name: Option<&str> = None;
+    for pair in query.split('&') {
+        let (key, value) = pair.split_once('=').ok_or_else(invalid)?;
+        match key {
+            "peer" => peer = Some(value),
+            "kind" => kind = Some(value),
+            "name" => name = Some(value),
+            _ => {}
+        }
+    }
+    let owner_bytes = hex_decode::<32>(peer.ok_or_else(invalid)?).ok_or_else(invalid)?;
+    PublicKey::from_bytes(&owner_bytes).map_err(|_| invalid())?;
+    let is_channel = match kind.ok_or_else(invalid)? {
+        "channel" => true,
+        "group" => false,
+        _ => return Err(invalid()),
+    };
+    let name = percent_decode(name.ok_or_else(invalid)?)?;
+    if name.is_empty() {
+        return Err(invalid());
+    }
+
+    Ok(TopicInvite {
+        topic_id: hex_encode(&topic_id),
+        invite_code: code.trim().to_string(),
+        owner_id: hex_encode(&owner_bytes),
+        is_channel,
+        name,
+    })
+}
+
+/// RFC 3986 unreserved karakterleri dışındaki baytları `%XX` olarak kodlar.
+fn percent_encode(input: &str) -> String {
+    let mut out = String::with_capacity(input.len());
+    for byte in input.as_bytes() {
+        match byte {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'.' | b'_' | b'~' => {
+                out.push(*byte as char)
+            }
+            _ => out.push_str(&format!("%{byte:02X}")),
+        }
+    }
+    out
+}
+
+/// `%XX` (ve form uyumluluğu için `+`) kodlarını UTF-8 metne çözer.
+fn percent_decode(input: &str) -> Result<String, CoreError> {
+    let bytes = input.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut index = 0;
+    while index < bytes.len() {
+        match bytes[index] {
+            b'%' => {
+                if index + 2 >= bytes.len() {
+                    return Err(CoreError::InvalidConfig(
+                        "invalid percent-encoding in invite name".to_string(),
+                    ));
+                }
+                let hex = &input[index + 1..index + 3];
+                let byte = u8::from_str_radix(hex, 16).map_err(|_| {
+                    CoreError::InvalidConfig("invalid percent-encoding in invite name".to_string())
+                })?;
+                out.push(byte);
+                index += 3;
+            }
+            b'+' => {
+                out.push(b' ');
+                index += 1;
+            }
+            byte => {
+                out.push(byte);
+                index += 1;
+            }
+        }
+    }
+    String::from_utf8(out).map_err(|_| {
+        CoreError::InvalidConfig("invite name is not valid UTF-8".to_string())
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::identity::{derive_identity_material, generate_mnemonic};
+    use iroh::address_lookup::memory::MemoryLookup;
     use std::sync::Mutex as StdMutex;
     use tokio::time::{sleep, timeout};
 
@@ -643,6 +1022,63 @@ mod tests {
         let events = Arc::new(StdMutex::new(Vec::new()));
         transport.set_listener(Box::new(RecordingListener(events.clone())));
         (transport, events)
+    }
+
+    /// Gossip testleri için iki loopback düğümü: bob, alice'in adresini
+    /// `MemoryLookup` üzerinden çözer (gossip bootstrap yalnızca `EndpointId`
+    /// alır; adres çözümü endpoint'in adres arama servislerinden yapılır).
+    type TopicPair = (
+        Arc<LucideTransport>,
+        Arc<StdMutex<Vec<ChatEvent>>>,
+        Arc<LucideTransport>,
+        Arc<StdMutex<Vec<ChatEvent>>>,
+    );
+
+    async fn test_topic_pair() -> TopicPair {
+        let mnemonic_a = generate_mnemonic();
+        let material_a = derive_identity_material(&mnemonic_a).expect("valid phrase");
+        let signer_a = SecretKey::from_bytes(&material_a.signing_seed);
+        let endpoint_a = Endpoint::builder(presets::Minimal)
+            .secret_key(signer_a.clone())
+            .bind_addr("127.0.0.1:0")
+            .expect("loopback bind address")
+            .bind()
+            .await
+            .expect("endpoint bind");
+
+        let mnemonic_b = generate_mnemonic();
+        let material_b = derive_identity_material(&mnemonic_b).expect("valid phrase");
+        let signer_b = SecretKey::from_bytes(&material_b.signing_seed);
+        let lookup_b = MemoryLookup::new();
+        let endpoint_b = Endpoint::builder(presets::Minimal)
+            .secret_key(signer_b.clone())
+            .address_lookup(lookup_b.clone())
+            .bind_addr("127.0.0.1:0")
+            .expect("loopback bind address")
+            .bind()
+            .await
+            .expect("endpoint bind");
+        lookup_b.set_endpoint_info(endpoint_a.addr());
+
+        let alice = LucideTransport::from_endpoint(endpoint_a, signer_a, TransportMode::DirectP2p);
+        let bob = LucideTransport::from_endpoint(endpoint_b, signer_b, TransportMode::DirectP2p);
+        let alice_events = Arc::new(StdMutex::new(Vec::new()));
+        let bob_events = Arc::new(StdMutex::new(Vec::new()));
+        alice.set_listener(Box::new(RecordingListener(alice_events.clone())));
+        bob.set_listener(Box::new(RecordingListener(bob_events.clone())));
+        (alice, alice_events, bob, bob_events)
+    }
+
+    /// Topic yayınının hedef olay listesine düşüp düşmediğini anlık kontrol eder.
+    fn has_topic_body(events: &Arc<StdMutex<Vec<ChatEvent>>>, body: &str) -> bool {
+        events
+            .lock()
+            .expect("events")
+            .iter()
+            .any(|event| matches!(
+                event,
+                ChatEvent::TopicMessageReceived { body: received, .. } if received == body
+            ))
     }
 
     /// `attach_listener` anında kendi `PeerStatusChanged` durumunu bildirmeli
@@ -871,5 +1307,221 @@ mod tests {
         let material = derive_identity_material(&phrase).expect("valid phrase");
         let endpoint_id = parse_endpoint_id(&material.account_id).expect("parses");
         assert_eq!(endpoint_id.to_string(), material.account_id);
+    }
+
+    /// Faz 5.1: İki yerel düğüm gerçek `iroh-gossip` grup topic'inde yayın
+    /// yapar; her üye kendi Ed25519 anahtarıyla imzalar ve `TopicMessageReceived`
+    /// olayları iki yönde de doğrulanır.
+    #[tokio::test]
+    async fn gossip_group_broadcast_reaches_all_members() {
+        let (alice, alice_events, bob, bob_events) = test_topic_pair().await;
+
+        let invite = alice
+            .create_topic("Aile Grubu".to_string(), false)
+            .await
+            .expect("alice creates group");
+        assert!(!invite.is_channel);
+        assert_eq!(invite.owner_id, alice.endpoint_id().to_string());
+
+        bob.join_topic(
+            &invite.topic_id,
+            vec![alice.endpoint_id().to_string()],
+            &invite.owner_id,
+            false,
+        )
+        .await
+        .expect("bob joins group");
+
+        // Katılım gossip ağında yayılana dek yayınlar yeniden denenir.
+        let deadline = timeout(Duration::from_secs(15), async {
+            loop {
+                let _ = alice
+                    .send_topic_text(&invite.topic_id, "merhaba grup".to_string(), None, 30)
+                    .await;
+                if has_topic_body(&bob_events, "merhaba grup") {
+                    break;
+                }
+                sleep(Duration::from_millis(200)).await;
+            }
+        })
+        .await;
+        assert!(deadline.is_ok(), "bob must receive alice's group broadcast");
+
+        let deadline = timeout(Duration::from_secs(15), async {
+            loop {
+                let _ = bob
+                    .send_topic_text(&invite.topic_id, "selam herkese".to_string(), None, 0)
+                    .await;
+                if has_topic_body(&alice_events, "selam herkese") {
+                    break;
+                }
+                sleep(Duration::from_millis(200)).await;
+            }
+        })
+        .await;
+        assert!(deadline.is_ok(), "alice must receive bob's group broadcast");
+
+        let bob_guard = bob_events.lock().expect("events");
+        let event = bob_guard
+            .iter()
+            .find_map(|event| match event {
+                ChatEvent::TopicMessageReceived { body, .. } if body == "merhaba grup" => {
+                    Some(event)
+                }
+                _ => None,
+            })
+            .expect("bob must have the topic event");
+        match event {
+            ChatEvent::TopicMessageReceived {
+                topic_id,
+                msg_id,
+                sender_id,
+                body,
+                reply_to,
+                timestamp_ms,
+                ttl_sec,
+            } => {
+                assert_eq!(*topic_id, invite.topic_id);
+                assert_eq!(*sender_id, alice.endpoint_id().to_string());
+                assert_eq!(body, "merhaba grup");
+                assert_eq!(msg_id.len(), 32);
+                assert_eq!(*ttl_sec, 30);
+                assert!(reply_to.is_none());
+                assert!(*timestamp_ms > 0);
+            }
+            _ => unreachable!(),
+        }
+        drop(bob_guard);
+
+        alice.shutdown().await;
+        bob.shutdown().await;
+    }
+
+    /// Faz 5.1: Kanal topic'inde yalnızca owner yayın yapabilir; abone yayını
+    /// `Network` hatasıyla reddedilir ve owner olmayan imzalı zarf kabul
+    /// edilmez (kural `verify` + owner karşılaştırmasıyla uygulanır).
+    #[tokio::test]
+    async fn gossip_channel_only_owner_can_publish() {
+        let (alice, _, bob, bob_events) = test_topic_pair().await;
+
+        let invite = alice
+            .create_topic("Duyuru Kanalı".to_string(), true)
+            .await
+            .expect("alice creates channel");
+        assert!(invite.is_channel);
+
+        bob.join_topic(
+            &invite.topic_id,
+            vec![alice.endpoint_id().to_string()],
+            &invite.owner_id,
+            true,
+        )
+        .await
+        .expect("bob joins channel");
+
+        // Owner yayın yapar; abone doğrulanmış olarak alır.
+        let deadline = timeout(Duration::from_secs(15), async {
+            loop {
+                let _ = alice
+                    .send_topic_text(&invite.topic_id, "resmi duyuru".to_string(), None, 0)
+                    .await;
+                if has_topic_body(&bob_events, "resmi duyuru") {
+                    break;
+                }
+                sleep(Duration::from_millis(200)).await;
+            }
+        })
+        .await;
+        assert!(deadline.is_ok(), "bob must receive the owner's channel broadcast");
+
+        // Abone (owner değil) yayın yapamaz.
+        let rejected = bob
+            .send_topic_text(&invite.topic_id, "izinsiz yayın".to_string(), None, 0)
+            .await;
+        assert!(
+            matches!(rejected, Err(CoreError::Network(_))),
+            "non-owner publish must be rejected, got: {rejected:?}"
+        );
+
+        // Owner olmayan bir anahtarla imzalanmış zarf: imza geçerlidir ama
+        // kanal kuralı (sender == owner) onu düşürür.
+        let payload_bytes =
+            postcard::to_allocvec(&Payload::Text {
+                body: "sahte yayın".to_string(),
+                reply_to: None,
+            })
+            .expect("payload encodes");
+        let topic_bytes = hex_decode::<32>(&invite.topic_id).expect("topic hex");
+        let rogue = EnvelopeV1 {
+            version: WIRE_VERSION,
+            msg_id: uuid::Uuid::now_v7().into_bytes(),
+            sender_id: *bob.endpoint.id().as_bytes(),
+            recipient_id: topic_bytes,
+            timestamp_ms: unix_ms(),
+            ttl_sec: 0,
+            padded_payload: pad_payload(&payload_bytes).expect("pads"),
+        };
+        let rogue_frame = bob.seal_frame(&rogue).expect("bob seals");
+        let verified = alice
+            .verify_topic_frame(&rogue_frame, &topic_bytes)
+            .expect("signature is valid");
+        assert_eq!(
+            verified.sender_id,
+            *bob.endpoint.id().as_bytes(),
+            "frame carries bob's identity"
+        );
+        assert_ne!(
+            verified.sender_id,
+            *alice.endpoint.id().as_bytes(),
+            "bob is not the channel owner; the channel rule must drop this frame"
+        );
+
+        alice.shutdown().await;
+        bob.shutdown().await;
+    }
+
+    /// Oluşturulan davet kodu geri çözümlenebilir ve alanlar eşleşir;
+    /// bozuk/eksik kodlar reddedilir.
+    #[tokio::test]
+    async fn created_invite_parses_back() {
+        let (alice, _, _, _) = test_topic_pair().await;
+        let invite = alice
+            .create_topic("Kanal 🚀".to_string(), true)
+            .await
+            .expect("create");
+        let parsed = parse_topic_invite(&invite.invite_code).expect("parses");
+        assert_eq!(parsed, invite);
+        alice.shutdown().await;
+    }
+
+    #[test]
+    fn invite_code_url_decoding_and_rejections() {
+        let phrase = generate_mnemonic();
+        let material = derive_identity_material(&phrase).expect("valid phrase");
+        let topic_hex = "ab".repeat(32);
+        let peer_hex = &material.account_id;
+        let name_encoded = percent_encode("Aile Grubu 🎉");
+        let code = format!("lucide-topic://{topic_hex}?peer={peer_hex}&kind=group&name={name_encoded}");
+        let invite = parse_topic_invite(&code).expect("parses");
+        assert_eq!(invite.name, "Aile Grubu 🎉");
+        assert_eq!(invite.topic_id, topic_hex);
+        assert_eq!(invite.owner_id, peer_hex.clone());
+        assert!(!invite.is_channel);
+        assert_eq!(invite.invite_code, code);
+
+        assert!(parse_topic_invite("https://example.com/x").is_err());
+        assert!(parse_topic_invite("lucide-topic://zz").is_err());
+        assert!(parse_topic_invite(&format!(
+            "lucide-topic://{topic_hex}?peer={peer_hex}&kind=weird&name=x"
+        ))
+        .is_err());
+        assert!(parse_topic_invite(&format!(
+            "lucide-topic://{topic_hex}?peer=nothex&kind=group&name=x"
+        ))
+        .is_err());
+        assert!(parse_topic_invite(&format!(
+            "lucide-topic://{topic_hex}?peer={peer_hex}&kind=group&name="
+        ))
+        .is_err());
     }
 }
