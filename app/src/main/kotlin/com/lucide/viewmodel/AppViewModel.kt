@@ -63,6 +63,7 @@ data class AppUiState(
     val restoreSuccess: Boolean = false,
     val secureScreenEnabled: Boolean = true,
     val transportMode: TransportMode = TransportMode.DIRECT_P2P,
+    val sendError: String? = null,
 )
 
 /** Aktif klasor + arama sorgusuna gore sohbetleri suzer. */
@@ -101,6 +102,10 @@ class AppViewModel(private val application: Application) : ViewModel() {
 
     /** Rust tarafindaki hex msg_id -> yerel UUID mesaj id eslemesi (ACK icin). */
     private val remoteMsgIds = java.util.concurrent.ConcurrentHashMap<String, String>()
+    /** Yerel UUID mesaj id -> Rust hex msg_id eslemesi (reply_to icin). */
+    private val localToRemoteMsgIds = java.util.concurrent.ConcurrentHashMap<String, String>()
+    /** Su anda ag uzerinden gonderilen mesaj kimlikleri (cift gonderimi onler). */
+    private val inFlightMessageIds = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
 
     private val settingsPrefs =
         application.getSharedPreferences(SETTINGS_PREFS, Context.MODE_PRIVATE)
@@ -277,6 +282,8 @@ class AppViewModel(private val application: Application) : ViewModel() {
                 val refreshed = LocalChatStore.refreshChatPreviews(chats, messages)
                 _uiState.update { it.copy(chats = refreshed, messages = messages) }
                 persistCurrent()
+                // Es canli mesaj gonderdigine gore cevrimici; bekleyen kuyrugu hemen dene.
+                retryQueuedForChat(chat.id)
             }
             is ChatEvent.TopicMessageReceived -> {
                 val current = _uiState.value
@@ -313,8 +320,17 @@ class AppViewModel(private val application: Application) : ViewModel() {
                 _uiState.update { it.copy(messages = messages) }
                 persistCurrent()
             }
-            is ChatEvent.PeerStatusChanged -> refreshP2pStatus()
-            is ChatEvent.Error -> Unit
+            is ChatEvent.PeerStatusChanged -> {
+                refreshP2pStatus()
+                if (event.online) {
+                    _uiState.value.activeChatId?.let { retryQueuedForChat(it) }
+                }
+            }
+            is ChatEvent.Error -> {
+                if (_uiState.value.activeChatId != null) {
+                    _uiState.update { it.copy(sendError = event.message) }
+                }
+            }
         }
     }
 
@@ -719,12 +735,19 @@ class AppViewModel(private val application: Application) : ViewModel() {
     fun openChat(chatId: String) {
         if (_uiState.value.chats.none { it.id == chatId }) return
         purgeExpiredMessages()
-        _uiState.update { it.copy(activeChatId = chatId) }
+        _uiState.update { it.copy(activeChatId = chatId, sendError = null) }
+        retryQueuedForChat(chatId)
     }
 
     fun closeChat() {
         if (_uiState.value.activeChatId != null) {
-            _uiState.update { it.copy(activeChatId = null) }
+            _uiState.update { it.copy(activeChatId = null, sendError = null) }
+        }
+    }
+
+    fun clearSendError() {
+        if (_uiState.value.sendError != null) {
+            _uiState.update { it.copy(sendError = null) }
         }
     }
 
@@ -751,45 +774,123 @@ class AppViewModel(private val application: Application) : ViewModel() {
         )
         val messages = current.messages + message
         val chats = LocalChatStore.refreshChatPreviews(current.chats, messages)
-        _uiState.update { it.copy(messages = messages, chats = chats) }
+        _uiState.update { it.copy(messages = messages, chats = chats, sendError = null) }
         persistCurrent()
 
-        // Kisi sohbeti: canli iroh QUIC uzerinden gonder; ack alinirsa DELIVERED.
-        if (chat.kind == ChatKind.CONTACT) {
-            val peerId = chat.accountId ?: return
-            val remoteReplyTo = validReplyToId?.let { remoteMsgIds[it] }
-            scope.launch {
-                val remoteId = withContext(Dispatchers.IO) {
-                    runCatching {
-                        val active = synchronized(nodeLock) { node } ?: return@runCatching null
-                        active.sendText(peerId, body, remoteReplyTo, ttlSec.toUInt())
-                    }.getOrNull()
+        dispatchMessage(chat, message)
+    }
+
+    /** Kuyrukta bekleyen tek bir giden mesaji yeniden gondermeyi dener. */
+    fun retryMessage(messageId: String) {
+        val current = _uiState.value
+        val message = current.messages.firstOrNull { it.id == messageId } ?: return
+        if (message.status != MessageStatus.QUEUED) return
+        val chat = current.chats.firstOrNull { it.id == message.chatId } ?: return
+        if (current.activeChatId == chat.id) {
+            _uiState.update { it.copy(sendError = null) }
+        }
+        dispatchMessage(chat, message)
+    }
+
+    /** Belirli bir sohbette QUEUED durumda bekleyen tum mesajlari yeniden dener. */
+    fun retryQueuedForChat(chatId: String) {
+        val current = _uiState.value
+        val chat = current.chats.firstOrNull { it.id == chatId } ?: return
+        if (chat.kind == ChatKind.SAVED) return
+        val ownId = currentSenderId()
+        val queued = current.messages
+            .filter { it.chatId == chatId && it.senderId == ownId && it.status == MessageStatus.QUEUED }
+            .sortedBy { it.timestampMs }
+        if (queued.isEmpty()) return
+        if (current.activeChatId == chatId) {
+            _uiState.update { it.copy(sendError = null) }
+        }
+        queued.forEach { message -> dispatchMessage(chat, message) }
+    }
+
+    /** Kisi veya Grup/Kanal mesajini Rust P2P katmani uzerinden gonderir ve hata tanisini yansitir. */
+    private fun dispatchMessage(chat: Chat, message: LocalMessage) {
+        if (chat.kind == ChatKind.SAVED) return
+        if (!inFlightMessageIds.add(message.id)) return
+
+        val remoteReplyTo = message.replyToId?.let { localToRemoteMsgIds[it] }
+        scope.launch {
+            try {
+                when (chat.kind) {
+                    ChatKind.CONTACT -> {
+                        val peerId = chat.accountId ?: return@launch
+                        val outcome = withContext(Dispatchers.IO) {
+                            runCatching {
+                                val active = synchronized(nodeLock) { node }
+                                    ?: throw IllegalStateException("Core hazır değil")
+                                active.sendText(peerId, message.body, remoteReplyTo, message.ttlSec.toUInt())
+                            }
+                        }
+                        outcome.onSuccess { remoteId ->
+                            remoteMsgIds[remoteId] = message.id
+                            localToRemoteMsgIds[message.id] = remoteId
+                            markMessageDelivered(message.id)
+                            if (_uiState.value.activeChatId == chat.id) {
+                                _uiState.update { it.copy(sendError = null) }
+                            }
+                        }.onFailure { error ->
+                            if (_uiState.value.activeChatId == chat.id) {
+                                _uiState.update { it.copy(sendError = formatSendError(error)) }
+                            }
+                        }
+                    }
+                    ChatKind.GROUP, ChatKind.CHANNEL -> {
+                        val topicId = chat.topicId
+                        if (topicId == null) {
+                            if (_uiState.value.activeChatId == chat.id) {
+                                _uiState.update {
+                                    it.copy(
+                                        sendError = "Bu sohbet eski sürümde oluşturulmuş (topic yok). Yeni grup/kanal oluşturun.",
+                                    )
+                                }
+                            }
+                            return@launch
+                        }
+                        val outcome = withContext(Dispatchers.IO) {
+                            runCatching {
+                                val active = synchronized(nodeLock) { node }
+                                    ?: throw IllegalStateException("Core hazır değil")
+                                active.sendTopicText(topicId, message.body, remoteReplyTo, message.ttlSec.toUInt())
+                            }
+                        }
+                        outcome.onSuccess { remoteId ->
+                            remoteMsgIds[remoteId] = message.id
+                            localToRemoteMsgIds[message.id] = remoteId
+                            markMessageDelivered(message.id)
+                            if (_uiState.value.activeChatId == chat.id) {
+                                _uiState.update { it.copy(sendError = null) }
+                            }
+                        }.onFailure { error ->
+                            if (_uiState.value.activeChatId == chat.id) {
+                                _uiState.update { it.copy(sendError = formatSendError(error)) }
+                            }
+                        }
+                    }
+                    ChatKind.SAVED -> Unit
                 }
-                if (remoteId != null) {
-                    remoteMsgIds[remoteId] = message.id
-                    markMessageDelivered(message.id)
-                }
-                // Hata durumunda mesaj QUEUED kalir; kullaniciya hata gosterilmez.
+            } finally {
+                inFlightMessageIds.remove(message.id)
             }
         }
+    }
 
-        // Grup/Kanal (Faz 5.1): gossip topic'ine yayinla; yayin ağa verildiyse
-        // saat ikonu yerine gonderildi isaretine doner. Kanalda owner olmayan
-        // gonderim Rust tarafinda reddedilir, mesaj QUEUED kalir.
-        if (chat.kind == ChatKind.GROUP || chat.kind == ChatKind.CHANNEL) {
-            val topicId = chat.topicId ?: return
-            val remoteReplyTo = validReplyToId?.let { remoteMsgIds[it] }
-            scope.launch {
-                val published = withContext(Dispatchers.IO) {
-                    runCatching {
-                        val active = synchronized(nodeLock) { node } ?: return@runCatching null
-                        active.sendTopicText(topicId, body, remoteReplyTo, ttlSec.toUInt())
-                    }.getOrNull()
-                }
-                if (published != null) {
-                    markMessageDelivered(message.id)
-                }
-            }
+    private fun formatSendError(error: Throwable): String {
+        val raw = (error.message ?: error.javaClass.simpleName)
+            .replace('
+', ' ')
+            .trim()
+        return when {
+            raw.contains("timed out", ignoreCase = true) ->
+                "İletim zaman aşımına uğradı — karşı cihaz çevrimdışı veya uygulama kapalı olabilir."
+            raw.contains("only the channel owner", ignoreCase = true) ->
+                "Yalnızca kanal sahibi yayın yapabilir."
+            raw.length > 140 -> raw.take(140) + "…"
+            else -> raw
         }
     }
 

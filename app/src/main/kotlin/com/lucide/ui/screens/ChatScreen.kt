@@ -88,6 +88,10 @@ fun ChatScreen(
     chat: Chat,
     messages: List<LocalMessage>,
     ownSenderId: String,
+    sendError: String? = null,
+    onDismissSendError: () -> Unit = {},
+    onRetryMessage: (String) -> Unit = {},
+    onRetryQueued: () -> Unit = {},
     onBack: () -> Unit,
     onSend: (String, String?) -> Unit,
     onTogglePin: (String) -> Unit,
@@ -238,6 +242,56 @@ fun ChatScreen(
                 }
             }
 
+            if (sendError != null) {
+                Surface(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 12.dp, vertical = 4.dp),
+                    color = LucidePalette.SurfaceVariant,
+                    shape = RoundedCornerShape(10.dp),
+                    border = BorderStroke(1.dp, LucidePalette.Error.copy(alpha = 0.55f)),
+                ) {
+                    Row(
+                        modifier = Modifier.padding(start = 10.dp, end = 4.dp, top = 6.dp, bottom = 6.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = "İLETİM HATASI",
+                                color = LucidePalette.Error,
+                                fontSize = 9.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                letterSpacing = 0.8.sp,
+                            )
+                            Text(
+                                text = sendError,
+                                color = LucidePalette.TextPrimary,
+                                fontSize = 11.sp,
+                                lineHeight = 15.sp,
+                                maxLines = 3,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                        IconButton(onClick = onRetryQueued) {
+                            Icon(
+                                imageVector = LucideIcons.RefreshCw,
+                                contentDescription = "Tekrar Dene",
+                                tint = LucidePalette.Accent,
+                                modifier = Modifier.size(16.dp),
+                            )
+                        }
+                        IconButton(onClick = onDismissSendError) {
+                            Icon(
+                                imageVector = LucideIcons.X,
+                                contentDescription = "Kapat",
+                                tint = LucidePalette.TextSecondary,
+                                modifier = Modifier.size(15.dp),
+                            )
+                        }
+                    }
+                }
+            }
+
             if (pinned != null) {
                 Surface(
                     modifier = Modifier
@@ -307,6 +361,10 @@ fun ChatScreen(
                                 message = message,
                                 repliedMessage = message.replyToId?.let { byId[it] },
                                 ownSenderId = ownSenderId,
+                                onTapQueued = {
+                                    Toast.makeText(context, "Tekrar gönderiliyor…", Toast.LENGTH_SHORT).show()
+                                    onRetryMessage(message.id)
+                                },
                                 onLongPress = { actionTarget = message },
                                 onToggleReaction = { emoji -> onToggleReaction(message.id, emoji) },
                             )
@@ -528,6 +586,18 @@ fun ChatScreen(
                         }
                     }
                     Spacer(Modifier.height(10.dp))
+                    if (target.senderId == ownSenderId && target.status == MessageStatus.QUEUED) {
+                        ActionDialogRow(
+                            icon = LucideIcons.RefreshCw,
+                            label = "Tekrar Gönder",
+                            tint = LucidePalette.Accent,
+                            onClick = {
+                                Toast.makeText(context, "Tekrar gönderiliyor…", Toast.LENGTH_SHORT).show()
+                                onRetryMessage(target.id)
+                                actionTarget = null
+                            },
+                        )
+                    }
                     ActionDialogRow(
                         icon = LucideIcons.Reply,
                         label = "Yanıtla",
@@ -581,6 +651,7 @@ private fun MessageBubble(
     message: LocalMessage,
     repliedMessage: LocalMessage?,
     ownSenderId: String,
+    onTapQueued: () -> Unit,
     onLongPress: () -> Unit,
     onToggleReaction: (String) -> Unit,
 ) {
@@ -604,7 +675,11 @@ private fun MessageBubble(
                         ),
                     )
                     .combinedClickable(
-                        onClick = {},
+                        onClick = {
+                            if (outgoing && message.status == MessageStatus.QUEUED) {
+                                onTapQueued()
+                            }
+                        },
                         onLongClick = onLongPress,
                     ),
                 color = if (outgoing) OutgoingBubble else LucidePalette.Surface,

@@ -687,6 +687,10 @@ impl LucideTransport {
                 Err(_) => break,
             }
         }
+        self.managed_conns
+            .lock()
+            .expect("conns lock poisoned")
+            .remove(&remote);
     }
 
     /// Tek bir bi-stream: çerçeveyi oku, doğrula, olay üret, ack dön.
