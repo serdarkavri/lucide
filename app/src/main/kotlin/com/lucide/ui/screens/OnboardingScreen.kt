@@ -1,0 +1,264 @@
+package com.lucide.ui.screens
+
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.Context
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.Button
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.Icon
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import com.lucide.data.LocalChatStore
+import com.lucide.ui.theme.LucideIcons
+import com.lucide.ui.theme.LucidePalette
+import com.lucide.viewmodel.CoreStatus
+import kotlinx.coroutines.delay
+
+@Composable
+fun OnboardingScreen(
+    core: CoreStatus,
+    onContinue: () -> Unit,
+    onRetry: () -> Unit,
+) {
+    val context = LocalContext.current
+    var copied by remember { mutableStateOf(false) }
+    val ready = core as? CoreStatus.Ready
+
+    LaunchedEffect(copied) {
+        if (copied) {
+            delay(1800)
+            copied = false
+        }
+    }
+
+    Surface(modifier = Modifier.fillMaxSize(), color = LucidePalette.Background) {
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .statusBarsPadding()
+                .navigationBarsPadding()
+                .padding(horizontal = 24.dp, vertical = 16.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+        ) {
+            Spacer(Modifier.weight(1f))
+            Box(
+                modifier = Modifier
+                    .size(72.dp)
+                    .clip(CircleShape)
+                    .background(LucidePalette.SurfaceVariant),
+                contentAlignment = Alignment.Center,
+            ) {
+                Icon(
+                    imageVector = LucideIcons.Lock,
+                    contentDescription = null,
+                    tint = LucidePalette.Accent,
+                    modifier = Modifier.size(32.dp),
+                )
+            }
+            Spacer(Modifier.height(20.dp))
+            Text(
+                text = "Lucide",
+                color = LucidePalette.TextPrimary,
+                fontSize = 34.sp,
+                fontWeight = FontWeight.Bold,
+                letterSpacing = 0.5.sp,
+            )
+            Spacer(Modifier.height(6.dp))
+            Text(
+                text = "Telefon numarasız, uçtan uca şifreli P2P mesajlaşma.",
+                color = LucidePalette.TextSecondary,
+                fontSize = 14.sp,
+                lineHeight = 20.sp,
+                textAlign = TextAlign.Center,
+            )
+            Spacer(Modifier.height(28.dp))
+            Surface(
+                modifier = Modifier.fillMaxWidth(),
+                color = LucidePalette.Surface,
+                shape = RoundedCornerShape(20.dp),
+                border = BorderStroke(1.dp, LucidePalette.Outline),
+            ) {
+                Column(modifier = Modifier.padding(20.dp)) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text(
+                            text = "ACCOUNT ID",
+                            color = LucidePalette.TextSecondary,
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            letterSpacing = 1.2.sp,
+                            modifier = Modifier.weight(1f),
+                        )
+                        CoreBadge(core)
+                    }
+                    Spacer(Modifier.height(14.dp))
+                    when (core) {
+                        CoreStatus.Loading -> Row(verticalAlignment = Alignment.CenterVertically) {
+                            CircularProgressIndicator(
+                                modifier = Modifier.size(18.dp),
+                                color = LucidePalette.Accent,
+                                strokeWidth = 2.dp,
+                            )
+                            Spacer(Modifier.width(10.dp))
+                            Text(
+                                text = "Kimlik yükleniyor…",
+                                color = LucidePalette.TextSecondary,
+                                fontSize = 13.sp,
+                            )
+                        }
+                        is CoreStatus.Ready -> {
+                            Text(
+                                text = LocalChatStore.groupAccountId(core.accountId),
+                                color = LucidePalette.TextPrimary,
+                                fontFamily = FontFamily.Monospace,
+                                fontSize = 13.sp,
+                                lineHeight = 21.sp,
+                            )
+                            Spacer(Modifier.height(14.dp))
+                            Surface(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(12.dp))
+                                    .clickable {
+                                        copyToClipboard(context, "Lucide Account ID", core.accountId)
+                                        copied = true
+                                    },
+                                color = if (copied) LucidePalette.Accent else LucidePalette.SurfaceVariant,
+                                shape = RoundedCornerShape(12.dp),
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.Center,
+                                ) {
+                                    Icon(
+                                        imageVector = if (copied) LucideIcons.Check else LucideIcons.Copy,
+                                        contentDescription = null,
+                                        tint = if (copied) LucidePalette.OnAccent else LucidePalette.TextPrimary,
+                                        modifier = Modifier.size(18.dp),
+                                    )
+                                    Spacer(Modifier.width(8.dp))
+                                    Text(
+                                        text = if (copied) "Kopyalandı" else "Account ID'yi kopyala",
+                                        color = if (copied) LucidePalette.OnAccent else LucidePalette.TextPrimary,
+                                        fontSize = 13.sp,
+                                        fontWeight = FontWeight.SemiBold,
+                                    )
+                                }
+                            }
+                        }
+                        is CoreStatus.Error -> {
+                            Text(
+                                text = "Core başlatılamadı: ${core.message}",
+                                color = LucidePalette.Error,
+                                fontSize = 13.sp,
+                                lineHeight = 19.sp,
+                            )
+                            Spacer(Modifier.height(8.dp))
+                            TextButton(onClick = onRetry) {
+                                Text(text = "Tekrar Dene", color = LucidePalette.Accent)
+                            }
+                        }
+                    }
+                }
+            }
+            Spacer(Modifier.height(16.dp))
+            Text(
+                text = "Kimliğiniz cihazınızda üretilir. Telefon numarası veya e-posta istenmez.",
+                color = LucidePalette.TextSecondary,
+                fontSize = 12.sp,
+                lineHeight = 18.sp,
+                textAlign = TextAlign.Center,
+            )
+            Spacer(Modifier.weight(1f))
+            Button(
+                onClick = onContinue,
+                enabled = ready != null,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(54.dp),
+                shape = RoundedCornerShape(16.dp),
+            ) {
+                Text(
+                    text = if (ready != null) "Devam Et" else "Core hazırlanıyor…",
+                    fontWeight = FontWeight.SemiBold,
+                    fontSize = 16.sp,
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun CoreBadge(core: CoreStatus) {
+    val badgeColor = when (core) {
+        CoreStatus.Loading -> LucidePalette.TextSecondary
+        is CoreStatus.Ready -> LucidePalette.Accent
+        is CoreStatus.Error -> LucidePalette.Error
+    }
+    val label = when (core) {
+        CoreStatus.Loading -> "bekleniyor"
+        is CoreStatus.Ready -> core.health
+        is CoreStatus.Error -> "hata"
+    }
+    Row(
+        modifier = Modifier
+            .clip(RoundedCornerShape(50))
+            .background(LucidePalette.SurfaceVariant)
+            .padding(horizontal = 10.dp, vertical = 5.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Box(
+            modifier = Modifier
+                .size(7.dp)
+                .clip(CircleShape)
+                .background(badgeColor),
+        )
+        Spacer(Modifier.width(6.dp))
+        Text(
+            text = label,
+            color = badgeColor,
+            fontSize = 11.sp,
+            fontWeight = FontWeight.SemiBold,
+            fontFamily = if (core is CoreStatus.Ready) FontFamily.Monospace else FontFamily.SansSerif,
+        )
+    }
+}
+
+internal fun copyToClipboard(context: Context, label: String, text: String) {
+    val manager = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager ?: return
+    manager.setPrimaryClip(ClipData.newPlainText(label, text))
+}

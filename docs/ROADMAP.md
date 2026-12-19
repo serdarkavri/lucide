@@ -19,11 +19,15 @@
 - [x] UniFFI `LucideNode::start` / `account_id()` ping doğrulaması (JNA 5.19.1 `@aar`, CI `uniffi-bindgen`, ikinci Compose kartı)
 
 ## Faz 2 — Session Tarzı UI Kabuğu
-- [ ] Koyu-öncelikli minimalist gizlilik teması + Lucide ikon seti
-- [ ] Telefon numarasız `Account ID` / QR onboarding
-- [ ] Telegram klasörlü sohbet listesi (Tümü, Kişiler, Gruplar, Kanallar)
-- [ ] Sohbet ekranı (yanıt, sabitleme, tepki, süreli mesaj, sesli not dalga formu)
-- [ ] Compose + MVVM + `StateFlow` ViewModel katmanı
+### Faz 2.1 — Koyu Tema + Onboarding + Yerel Sohbet Listesi (TAMAMLANDI)
+- [x] Koyu-öncelikli minimalist gizlilik teması (`LucideTheme.kt`) + özgün Lucide ikon seti (`LucideIcons.kt`)
+- [x] Telefon numarasız `Account ID` onboarding: gerçek Rust `accountId`, panoya kopyalama, Core `pong` rozeti, tek seferlik + Ayarlar'dan tekrar görüntüleme
+- [x] Telegram klasörlü sohbet listesi (Tümü, Kişiler, Gruplar, Kanallar), gerçek arama, boş durum, FAB yeni kişi/grup/kanal dialog
+- [x] Kalıcı yerel sohbet deposu (`filesDir/lucide_local_state.json`) + otomatik "Kayıtlı Mesajlar"
+- [x] Compose + MVVM + `StateFlow` ViewModel katmanı (`AppViewModel`, `LucideNode.start`/`close`)
+- [ ] QR kod ile Account ID paylaşımı
+### Faz 2.2 — Sohbet Ekranı (SIRADAKİ)
+- [ ] Sohbet ekranı: gerçek mesaj yazma/kaydetme, yanıt, sabitleme, tepki, süreli mesaj seçici, sesli not dalga formu
 
 ## Faz 3 — Kimlik & Şifreli Depolama
 - [ ] Rust Ed25519 kimlik + 12/24 kelimelik BIP-39 kurtarma ifadesi

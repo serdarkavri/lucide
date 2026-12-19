@@ -1,0 +1,276 @@
+package com.lucide.ui.screens
+
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.activity.compose.BackHandler
+import com.lucide.data.LocalChatStore
+import com.lucide.ui.theme.LucideIcons
+import com.lucide.ui.theme.LucidePalette
+import com.lucide.viewmodel.CoreStatus
+import kotlinx.coroutines.delay
+
+@Composable
+fun SettingsScreen(
+    core: CoreStatus,
+    onBack: () -> Unit,
+    onShowOnboarding: () -> Unit,
+    onRetryCore: () -> Unit,
+) {
+    BackHandler(onBack = onBack)
+    val context = LocalContext.current
+    var copied by remember { mutableStateOf(false) }
+    val ready = core as? CoreStatus.Ready
+
+    LaunchedEffect(copied) {
+        if (copied) {
+            delay(1800)
+            copied = false
+        }
+    }
+
+    Surface(modifier = Modifier.fillMaxSize(), color = LucidePalette.Background) {
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .statusBarsPadding()
+                .navigationBarsPadding(),
+        ) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 8.dp, vertical = 8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                IconButton(onClick = onBack) {
+                    Icon(
+                        imageVector = LucideIcons.ArrowLeft,
+                        contentDescription = "Geri",
+                        tint = LucidePalette.TextPrimary,
+                    )
+                }
+                Text(
+                    text = "Ayarlar",
+                    color = LucidePalette.TextPrimary,
+                    fontSize = 20.sp,
+                    fontWeight = FontWeight.SemiBold,
+                )
+            }
+
+            Column(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .verticalScroll(rememberScrollState())
+                    .padding(horizontal = 16.dp, vertical = 8.dp),
+            ) {
+                Surface(
+                    modifier = Modifier.fillMaxWidth(),
+                    color = LucidePalette.Surface,
+                    shape = RoundedCornerShape(18.dp),
+                    border = BorderStroke(1.dp, LucidePalette.Outline),
+                ) {
+                    Column(modifier = Modifier.padding(18.dp)) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Text(
+                                text = "CORE",
+                                color = LucidePalette.TextSecondary,
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                letterSpacing = 1.2.sp,
+                                modifier = Modifier.weight(1f),
+                            )
+                            when (core) {
+                                CoreStatus.Loading -> Text(
+                                    text = "bekleniyor",
+                                    color = LucidePalette.TextSecondary,
+                                    fontSize = 11.sp,
+                                )
+                                is CoreStatus.Ready -> Row(verticalAlignment = Alignment.CenterVertically) {
+                                    Box(
+                                        modifier = Modifier
+                                            .size(7.dp)
+                                            .clip(CircleShape)
+                                            .background(LucidePalette.Accent),
+                                    )
+                                    Spacer(Modifier.width(6.dp))
+                                    Text(
+                                        text = core.health,
+                                        color = LucidePalette.Accent,
+                                        fontSize = 11.sp,
+                                        fontWeight = FontWeight.SemiBold,
+                                        fontFamily = FontFamily.Monospace,
+                                    )
+                                }
+                                is CoreStatus.Error -> Text(
+                                    text = "hata",
+                                    color = LucidePalette.Error,
+                                    fontSize = 11.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                )
+                            }
+                        }
+                        Spacer(Modifier.height(12.dp))
+                        when (core) {
+                            CoreStatus.Loading -> Text(
+                                text = "Kimlik yükleniyor…",
+                                color = LucidePalette.TextSecondary,
+                                fontSize = 13.sp,
+                            )
+                            is CoreStatus.Ready -> {
+                                Text(
+                                    text = LocalChatStore.groupAccountId(core.accountId),
+                                    color = LucidePalette.TextPrimary,
+                                    fontFamily = FontFamily.Monospace,
+                                    fontSize = 13.sp,
+                                    lineHeight = 21.sp,
+                                )
+                                Spacer(Modifier.height(12.dp))
+                                Surface(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clip(RoundedCornerShape(12.dp))
+                                        .clickable {
+                                            copyToClipboard(context, "Lucide Account ID", core.accountId)
+                                            copied = true
+                                        },
+                                    color = if (copied) LucidePalette.Accent else LucidePalette.SurfaceVariant,
+                                    shape = RoundedCornerShape(12.dp),
+                                ) {
+                                    Row(
+                                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.Center,
+                                    ) {
+                                        Icon(
+                                            imageVector = if (copied) LucideIcons.Check else LucideIcons.Copy,
+                                            contentDescription = null,
+                                            tint = if (copied) LucidePalette.OnAccent else LucidePalette.TextPrimary,
+                                            modifier = Modifier.size(18.dp),
+                                        )
+                                        Spacer(Modifier.width(8.dp))
+                                        Text(
+                                            text = if (copied) "Kopyalandı" else "Account ID'yi kopyala",
+                                            color = if (copied) LucidePalette.OnAccent else LucidePalette.TextPrimary,
+                                            fontSize = 13.sp,
+                                            fontWeight = FontWeight.SemiBold,
+                                        )
+                                    }
+                                }
+                            }
+                            is CoreStatus.Error -> {
+                                Text(
+                                    text = core.message,
+                                    color = LucidePalette.Error,
+                                    fontSize = 13.sp,
+                                    lineHeight = 19.sp,
+                                )
+                                Spacer(Modifier.height(8.dp))
+                                TextButton(onClick = onRetryCore) {
+                                    Text(text = "Tekrar Dene", color = LucidePalette.Accent)
+                                }
+                            }
+                        }
+                    }
+                }
+
+                Spacer(Modifier.height(14.dp))
+
+                Surface(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(18.dp))
+                        .clickable(onClick = onShowOnboarding),
+                    color = LucidePalette.Surface,
+                    shape = RoundedCornerShape(18.dp),
+                    border = BorderStroke(1.dp, LucidePalette.Outline),
+                ) {
+                    Row(
+                        modifier = Modifier.padding(16.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(40.dp)
+                                .clip(CircleShape)
+                                .background(LucidePalette.SurfaceVariant),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Icon(
+                                imageVector = LucideIcons.Lock,
+                                contentDescription = null,
+                                tint = LucidePalette.Accent,
+                                modifier = Modifier.size(20.dp),
+                            )
+                        }
+                        Spacer(Modifier.width(12.dp))
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = "Karşılama ekranını göster",
+                                color = LucidePalette.TextPrimary,
+                                fontSize = 14.sp,
+                                fontWeight = FontWeight.SemiBold,
+                            )
+                            Spacer(Modifier.height(2.dp))
+                            Text(
+                                text = "Account ID kartını ve Core durumunu tekrar aç",
+                                color = LucidePalette.TextSecondary,
+                                fontSize = 12.sp,
+                            )
+                        }
+                        Icon(
+                            imageVector = LucideIcons.ChevronRight,
+                            contentDescription = null,
+                            tint = LucidePalette.TextSecondary,
+                            modifier = Modifier.size(18.dp),
+                        )
+                    }
+                }
+
+                Spacer(Modifier.height(16.dp))
+
+                Text(
+                    text = "Yerel sohbetler cihaz içinde lucide_local_state.json dosyasında saklanır. Faz 3'te Rust SQLCipher'a taşınacak.",
+                    color = LucidePalette.TextSecondary,
+                    fontSize = 12.sp,
+                    lineHeight = 18.sp,
+                )
+            }
+        }
+    }
+}
