@@ -2,10 +2,16 @@
 name = "lucide_core"
 version = "0.1.0"
 edition = "2021"
-description = "Lucide P2P core (minimal FFI ping skeleton)"
+description = "Lucide P2P core (UniFFI + JNI FFI surface)"
 
 [lib]
 name = "lucide_core"
 crate-type = ["cdylib", "rlib"]
 
+[[bin]]
+name = "uniffi-bindgen"
+path = "src/bin/uniffi-bindgen.rs"
+
 [dependencies]
+uniffi = { version = "0.33.0", features = ["cli"] }
+thiserror = "2.0.21"

@@ -7,7 +7,7 @@
 - [x] `gh auth status` kontrolü
 - [x] Özel `lucide` GitHub reposu (`origin`) ve ilk push
 
-## Faz 1 — İskelet & FFI
+## Faz 1 — İskelet & FFI (TAMAMLANDI)
 - [x] `rust-core/Cargo.toml` (`lucide_core`, `cdylib` + `rlib`)
 - [x] `rust-core/src/lib.rs` + `src/ffi.rs` (`LucideNode` ping / `health_check() -> String`)
 - [x] `app/src/main/java/com/lucide/bridge/NativeBridge.java` (`loadLibrary`, `nativePing()`)
@@ -16,7 +16,7 @@
 - [x] Compose koyu ping ekranı (`MainActivity.kt`, `NativeBridge.nativePing()` + `UnsatisfiedLinkError`)
 - [x] GitHub Actions `android-release.yml` (Rust `.so` + APK artifact + `v*`/manuel Release)
 - [x] `cargo-ndk` ile Android `.so` derleme (GitHub Actions run `50514982703` yeşil)
-- [ ] UniFFI `LucideNode::start` / `account_id()` ping doğrulaması
+- [x] UniFFI `LucideNode::start` / `account_id()` ping doğrulaması (JNA 5.19.1 `@aar`, CI `uniffi-bindgen`, ikinci Compose kartı)
 
 ## Faz 2 — Session Tarzı UI Kabuğu
 - [ ] Koyu-öncelikli minimalist gizlilik teması + Lucide ikon seti

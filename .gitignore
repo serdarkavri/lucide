@@ -3,6 +3,9 @@ rust-core/target/
 target/
 **/*.rs.bk
 
+# UniFFI generated Kotlin bindings (CI üretir)
+app/src/main/kotlin/uniffi/
+
 # Gradle / Android
 .gradle/
 build/

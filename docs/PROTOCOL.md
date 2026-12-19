@@ -1,4 +1,4 @@
-# PROTOCOL.md — Lucide P2P Teknik Sözleşmesi (v0.1)
+# PROTOCOL.md — Lucide P2P Teknik Sözleşmesi (v0.2)
 
 Bu belge **Lucide** projesinin `rust-core` (`lucide_core`), `bridge` (Java) ve `app` (Kotlin/Compose) katmanları arasındaki **dondurulmuş protokol ve FFI sözleşmesidir**. DeepSeek / OpenCode ile kod yazarken bu dosyadaki ALPN adları, veri yapıları ve UniFFI imzaları esas alınır; sözleşme güncellenmeden çağrı tarafı değiştirilmez.
 
@@ -89,6 +89,8 @@ pub enum Payload {
 ## 6. Rust ↔ Kotlin / Java FFI Sözleşmesi (`rust-core/src/ffi.rs`)
 
 Kotlin/Compose katmanı **asla** doğrudan `iroh` veya kripto türlerini görmez; yalnızca aşağıdaki yüksek seviye UniFFI sözleşmesiyle konuşur:
+
+> **v0.2 (Faz 1 uygulaması):** `lucide_core` şu an `LucideNode::start(config: NodeConfig) -> Result<Arc<LucideNode>, CoreError>`, `account_id() -> String` ve `health_check() -> String` yüzeyini dışa aktarır (`CoreError::InvalidConfig`). `account_id()` Faz 3'e kadar deterministik stub'dır. `ChatEventListener`, `send_text`, `send_blob`, `join_topic`, `on_network_changed` ve `shutdown` sonraki fazlarda eklenecek; dinleyici parametresi `start` imzasına Faz 4'te geri eklenecektir.
 
 ```rust
 // UniFFI ile Kotlin'e açılacak temel düğüm yüzeyi (v0.1)

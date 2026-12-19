@@ -87,6 +87,16 @@ jobs:
           cargo ndk -t arm64-v8a -o ../app/src/main/jniLibs build --release
           test -f ../app/src/main/jniLibs/arm64-v8a/liblucide_core.so
 
+      - name: Generate UniFFI Kotlin bindings
+        working-directory: rust-core
+        run: |
+          cargo run --locked --bin uniffi-bindgen -- \
+            generate ../app/src/main/jniLibs/arm64-v8a/liblucide_core.so \
+            --language kotlin \
+            --out-dir ../app/src/main/kotlin \
+            --no-format
+          test -f ../app/src/main/kotlin/uniffi/lucide_core/lucide_core.kt
+
       - name: Set up Gradle 8.14.3
         uses: gradle/actions/setup-gradle@v6
         with:
