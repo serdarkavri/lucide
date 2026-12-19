@@ -1,0 +1,40 @@
+# ROADMAP.md — Lucide Faz Planı
+
+## Faz 0 — Repo & GitHub
+- [x] `.gitignore` (Rust, Gradle/Android, `.keystore`/`.jks`/`.env`/`.seed`/`.key` hariç)
+- [x] `docs/STATE.md` (maks. 50 satır) ve `docs/ROADMAP.md`
+- [x] `git init -b main` + ilk commit (`chore(init)`)
+- [x] `gh auth status` kontrolü
+- [x] Özel `lucide` GitHub reposu (`origin`) ve ilk push
+
+## Faz 1 — İskelet & FFI
+- [ ] `rust-core/Cargo.toml` (`lucide_core`, `cdylib` + `rlib`)
+- [ ] `rust-core/src/lib.rs` + `src/ffi.rs` (`LucideNode` ping / `health_check() -> String`)
+- [ ] `app/src/main/java/com/lucide/bridge/NativeBridge.java` (`loadLibrary`, `nativePing()`)
+- [ ] `cargo check` doğrulaması
+- [ ] Gradle + Android proje iskeleti (`app/`, `gradle/libs.versions.toml`)
+- [ ] `cargo-ndk` ile Android `.so` derleme ve UniFFI `LucideNode::start` / `account_id()` ping doğrulaması
+
+## Faz 2 — Session Tarzı UI Kabuğu
+- [ ] Koyu-öncelikli minimalist gizlilik teması + Lucide ikon seti
+- [ ] Telefon numarasız `Account ID` / QR onboarding
+- [ ] Telegram klasörlü sohbet listesi (Tümü, Kişiler, Gruplar, Kanallar)
+- [ ] Sohbet ekranı (yanıt, sabitleme, tepki, süreli mesaj, sesli not dalga formu)
+- [ ] Compose + MVVM + `StateFlow` ViewModel katmanı
+
+## Faz 3 — Kimlik & Şifreli Depolama
+- [ ] Rust Ed25519 kimlik + 12/24 kelimelik BIP-39 kurtarma ifadesi
+- [ ] `HardwareKeyStore.java` (Android Keystore / Biometric ile anahtar sarma)
+- [ ] Şifreli SQLite (SQLCipher) mesaj/sohbet kaydı + `outbox` tablosu
+
+## Faz 4 — P2P 1-1 Mesajlaşma & E2EE
+- [ ] `iroh` `Endpoint` + `/lucide/dm/1` ALPN
+- [ ] NAT traversal / relay fallback + `on_network_changed()` yeniden bağlanma
+- [ ] X25519 + Double Ratchet (`ChaCha20-Poly1305`) 1-1 E2EE
+- [ ] ACK (iletildi/okundu) ve çevrimdışı kuyruk / gönüllü şifreli mailbox
+
+## Faz 5 — Telegram Özellikleri
+- [ ] `iroh-gossip` gruplar ve Ed25519 imzalı P2P kanallar (`/lucide/gossip/1`)
+- [ ] Yanıt, sabitleme, tepki, süreli/kaybolan mesajlar
+- [ ] Sesli not dalga formu ve `iroh-blobs` (BLAKE3) dosya transferi (`/lucide/blobs/1`)
+- [ ] Grup Sender Keys → MLS yükseltme yolu

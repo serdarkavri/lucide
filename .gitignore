@@ -1,0 +1,34 @@
+# Rust
+rust-core/target/
+target/
+**/*.rs.bk
+
+# Gradle / Android
+.gradle/
+build/
+**/build/
+local.properties
+*.iml
+.idea/
+.kotlin/
+captures/
+.externalNativeBuild/
+.cxx/
+*.hprof
+
+# Gizli anahtarlar ve ortam dosyaları (asla commit edilmez)
+*.keystore
+*.jks
+.env
+.env.*
+*.seed
+*.key
+*.pem
+*.p12
+*.pfx
+
+# İşletim sistemi / editör
+.DS_Store
+Thumbs.db
+*.swp
+*~
