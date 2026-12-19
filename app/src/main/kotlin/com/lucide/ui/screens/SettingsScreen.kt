@@ -35,6 +35,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
@@ -46,6 +47,7 @@ import com.lucide.ui.theme.LucideIcons
 import com.lucide.ui.theme.LucidePalette
 import com.lucide.viewmodel.CoreStatus
 import kotlinx.coroutines.delay
+import uniffi.lucide_core.TransportMode
 
 @Composable
 fun SettingsScreen(
@@ -54,6 +56,9 @@ fun SettingsScreen(
     restoreInProgress: Boolean,
     restoreError: String?,
     restoreSuccess: Boolean,
+    transportMode: TransportMode,
+    p2pStatus: String?,
+    onSelectTransportMode: (TransportMode) -> Unit,
     onRevealSeed: () -> Unit,
     onHideSeed: () -> Unit,
     onRestore: (String) -> Unit,
@@ -221,6 +226,60 @@ fun SettingsScreen(
 
                 Spacer(Modifier.height(14.dp))
 
+                Surface(
+                    modifier = Modifier.fillMaxWidth(),
+                    color = LucidePalette.Surface,
+                    shape = RoundedCornerShape(18.dp),
+                    border = BorderStroke(1.dp, LucidePalette.Outline),
+                ) {
+                    Column(modifier = Modifier.padding(18.dp)) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Text(
+                                text = "P2P & RELAY",
+                                color = LucidePalette.TextSecondary,
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                letterSpacing = 1.2.sp,
+                                modifier = Modifier.weight(1f),
+                            )
+                            Box(
+                                modifier = Modifier
+                                    .size(7.dp)
+                                    .clip(CircleShape)
+                                    .background(
+                                        if (core is CoreStatus.Ready) LucidePalette.Accent
+                                        else LucidePalette.TextSecondary,
+                                    ),
+                            )
+                            Spacer(Modifier.width(6.dp))
+                            Text(
+                                text = p2pStatus ?: "başlatılıyor…",
+                                color = LucidePalette.TextSecondary,
+                                fontSize = 11.sp,
+                                maxLines = 1,
+                            )
+                        }
+                        Spacer(Modifier.height(12.dp))
+                        TransportOptionRow(
+                            icon = LucideIcons.Sliders,
+                            label = "DirectP2p (Hızlı)",
+                            description = "Doğrudan QUIC + UDP delik delme; gerekirse şifreli relay yedeği.",
+                            selected = transportMode == TransportMode.DIRECT_P2P,
+                            onClick = { onSelectTransportMode(TransportMode.DIRECT_P2P) },
+                        )
+                        Spacer(Modifier.height(8.dp))
+                        TransportOptionRow(
+                            icon = LucideIcons.Lock,
+                            label = "RelayOnly (IP Gizle)",
+                            description = "Tüm trafik yalnızca şifreli relay üzerinden; karşı taraf IP'nizi görmez.",
+                            selected = transportMode == TransportMode.RELAY_ONLY,
+                            onClick = { onSelectTransportMode(TransportMode.RELAY_ONLY) },
+                        )
+                    }
+                }
+
+                Spacer(Modifier.height(14.dp))
+
                 RecoverySeedCard(
                     seedPhrase = seedPhrase,
                     onReveal = onRevealSeed,
@@ -346,6 +405,63 @@ fun SettingsScreen(
                     color = LucidePalette.TextSecondary,
                     fontSize = 12.sp,
                     lineHeight = 18.sp,
+                )
+            }
+        }
+    }
+}
+
+/** P2P taşıma modu seçim satırı. */
+@Composable
+private fun TransportOptionRow(
+    icon: ImageVector,
+    label: String,
+    description: String,
+    selected: Boolean,
+    onClick: () -> Unit,
+) {
+    Surface(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(14.dp))
+            .clickable(onClick = onClick),
+        color = if (selected) LucidePalette.Accent.copy(alpha = 0.14f) else LucidePalette.SurfaceVariant,
+        shape = RoundedCornerShape(14.dp),
+        border = BorderStroke(1.dp, if (selected) LucidePalette.Accent else LucidePalette.Outline),
+    ) {
+        Row(
+            modifier = Modifier.padding(horizontal = 12.dp, vertical = 12.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Icon(
+                imageVector = icon,
+                contentDescription = null,
+                tint = if (selected) LucidePalette.Accent else LucidePalette.TextSecondary,
+                modifier = Modifier.size(18.dp),
+            )
+            Spacer(Modifier.width(10.dp))
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = label,
+                    color = LucidePalette.TextPrimary,
+                    fontSize = 13.sp,
+                    fontWeight = FontWeight.SemiBold,
+                )
+                Spacer(Modifier.height(2.dp))
+                Text(
+                    text = description,
+                    color = LucidePalette.TextSecondary,
+                    fontSize = 11.sp,
+                    lineHeight = 15.sp,
+                )
+            }
+            if (selected) {
+                Spacer(Modifier.width(8.dp))
+                Icon(
+                    imageVector = LucideIcons.Check,
+                    contentDescription = "Seçili",
+                    tint = LucidePalette.Accent,
+                    modifier = Modifier.size(16.dp),
                 )
             }
         }

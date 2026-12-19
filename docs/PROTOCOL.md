@@ -1,4 +1,4 @@
-# PROTOCOL.md — Lucide Yüksek Güvenlikli P2P Teknik Sözleşmesi (v0.4)
+# PROTOCOL.md — Lucide Yüksek Güvenlikli P2P Teknik Sözleşmesi (v0.5)
 
 Bu belge **Lucide** projesinin `rust-core` (`lucide_core`), `bridge` (Java) ve `app` (Kotlin/Compose) katmanları arasındaki **dondurulmuş kriptografi, taşıma ve FFI sözleşmesidir**. DeepSeek / OpenCode ile kod yazarken bu dosyadaki ALPN adları, kripto ilkeleri, veri yapıları ve UniFFI imzaları esas alınır; sözleşme güncellenmeden çağrı tarafı değiştirilmez.
 
@@ -61,41 +61,53 @@ Kendi kripto protokolümüzü sıfırdan icat etmek yerine **bağımsız denetim
 
 ---
 
-## 5. Wire Format (`v0.4` — `postcard` + Sürüm Baytı)
+## 5. Wire Format (`v0.5` — `postcard` + Ed25519 İmza)
+
+Faz 4.1'de uygulanan gerçek çerçeve (`rust-core/src/network.rs`): yük, QUIC/TLS 1.3 taşıma
+şifrelemesi içinde taşınır; **1-1 E2EE (`vodozemac` + `ml-kem` PQ-Hybrid) Faz 4.2'de bu yükün
+yerine geçecektir**. Her çerçeve şu düzendedir:
+
+```text
+frame := postcard(EnvelopeV1) || Ed25519Signature(64 B)
+```
 
 ```rust
-pub struct Envelope {
-    pub version: u8,                  // 4 (v0.4)
-    pub msg_id: [u8; 16],             // UUIDv7 (zaman sıralı)
-    pub sender_id: [u8; 32],          // Ed25519 Public Key
-    pub recipient_id: [u8; 32],       // AccountId veya TopicId
-    pub timestamp_ms: u64,            // UTC milisaniye
-    pub ttl_sec: u32,                 // 0 = kalıcı, >0 = süreli mesaj
-    pub kem_ciphertext: Option<Vec<u8>>, // İlk PQ-Hibrit oturum kurulumunda ML-KEM-768 ciphertext
-    pub padded_ciphertext: Vec<u8>,   // Sabit blok boyutlu (1K/4K/16K) vodozemac + PQ AEAD yükü
-    pub signature: [u8; 64],          // Ed25519 imza (tüm başlık + yük üzerinde)
+pub struct EnvelopeV1 {
+    pub version: u8,               // 1 (wire v0.5)
+    pub msg_id: [u8; 16],          // UUIDv7 (zaman sıralı)
+    pub sender_id: [u8; 32],       // Ed25519 Public Key == iroh EndpointId == Account ID
+    pub recipient_id: [u8; 32],    // hedef Account ID
+    pub timestamp_ms: u64,         // UTC milisaniye
+    pub ttl_sec: u32,              // 0 = kalıcı, >0 = süreli mesaj
+    pub padded_payload: Vec<u8>,   // postcard(Payload) + sıfır dolgu -> 1024/4096/16384 B kova
 }
 
 pub enum Payload {
     Text { body: String, reply_to: Option<[u8; 16]> },
-    Reaction { target_msg_id: [u8; 16], emoji: String },
-    PinMessage { target_msg_id: [u8; 16], pinned: bool },
-    VoiceNote { blob_hash: [u8; 32], file_key: [u8; 32], duration_ms: u32, waveform: Vec<u8> },
-    MediaBlob { blob_hash: [u8; 32], file_key: [u8; 32], mime: String, file_name: String, size_bytes: u64 },
-    DeliveryAck { target_msg_id: [u8; 16], kind: AckKind }, // Delivered | Read
+    DeliveryAck { target_msg_id: [u8; 16] },
 }
 ```
 
+- **İmza:** `postcard(EnvelopeV1)` baytlarının tamamı göndericinin Ed25519 anahtarıyla
+  (`iroh::SecretKey::sign`, hesap anahtarının kendisi) imzalanır; alıcı `verify` ile doğrular
+  ve ayrıca `sender_id == bağlantının TLS-doğrulanmış eş kimliği` kontrolünü yapar.
+- **Kova doldurma:** `postcard(Payload)` uzunluğu en yakın 1024 / 4096 / 16384 B kovaya
+  sıfırlarla tamamlanır; ağ dinleyicisi kısa/uzun mesaj ayrımı yapamaz. 16384 B'yi aşan
+  yük reddedilir.
+- **DeliveryAck:** alıcı, mesajı aldığı **aynı bi-stream** üzerinden imzalı ve doldurulmuş
+  `DeliveryAck` döner; gönderici ack okuyana dek bekler ve `ChatEvent::AckReceived` üretir.
+- Kabul edilen azami çerçeve: `16384 + 512 + 64` bayt (`MAX_FRAME`).
+
 ---
 
-## 6. Rust ↔ Kotlin / Java FFI Sözleşmesi (`rust-core/src/ffi.rs` — `v0.4`)
+## 6. Rust ↔ Kotlin / Java FFI Sözleşmesi (`rust-core/src/ffi.rs` — `v0.5`)
 
 Kotlin/Compose katmanı asla doğrudan `iroh`, `vodozemac` veya `ml-kem` türlerini görmez; yalnızca aşağıdaki UniFFI sözleşmesiyle konuşur:
 
 ```rust
 pub enum TransportMode {
-    DirectP2p,
-    RelayOnly,
+    DirectP2p,   // Kotlin: DIRECT_P2P — QUIC + UDP hole punching + şifreli relay yedeği
+    RelayOnly,   // Kotlin: RELAY_ONLY — IP taşıyıcıları kapalı, yalnızca şifreli relay
 }
 
 pub struct NodeConfig {
@@ -105,25 +117,44 @@ pub struct NodeConfig {
     pub custom_relays: Vec<String>,
 }
 
+pub enum ChatEvent {
+    PeerStatusChanged { peer_id: String, online: bool },
+    MessageReceived { sender_id: String, msg_id: String, text: String, reply_to: Option<String>, timestamp_ms: u64, ttl_sec: u32 },
+    AckReceived { msg_id: String, delivered: bool },
+    Error { message: String },
+}
+
+// UniFFI callback interface (Kotlin ChatEventListener uygular):
+// fn on_event(&self, event: ChatEvent)
+
 // Serbest UniFFI fonksiyonları:
 // generate_mnemonic() -> String
 // validate_mnemonic(phrase: String) -> bool
 
 // LucideNode metotları:
-// LucideNode::start(config: NodeConfig, listener: Option<Box<dyn ChatEventListener>>) -> Result<Arc<LucideNode>, CoreError>
+// LucideNode::start(config: NodeConfig) -> Result<Arc<LucideNode>, CoreError>
 // LucideNode::account_id(&self) -> String
 // LucideNode::health_check(&self) -> String
+// LucideNode::attach_listener(&self, listener: Box<dyn ChatEventListener>)
 // LucideNode::encrypt_local_data(&self, plaintext: Vec<u8>) -> Result<Vec<u8>, CoreError>
 // LucideNode::decrypt_local_data(&self, ciphertext: Vec<u8>) -> Result<Vec<u8>, CoreError>
-// LucideNode::safety_number(&self, peer_id: String) -> Result<String, CoreError>
+// LucideNode::safety_number(&self, peer_id: String) -> Result<String, CoreError>  (Faz 4.2)
 // LucideNode::send_text(&self, peer_id: String, text: String, reply_to: Option<String>, ttl_sec: u32) -> Result<String, CoreError>
-// LucideNode::send_blob(&self, peer_id: String, file_path: String, mime: String) -> Result<String, CoreError>
-// LucideNode::join_topic(&self, topic_id: String, bootstrap_peers: Vec<String>) -> Result<(), CoreError>
-// LucideNode::on_network_changed(&self) -> Result<(), CoreError>
+// LucideNode::send_blob(&self, peer_id: String, file_path: String, mime: String) -> Result<String, CoreError>  (Faz 5)
+// LucideNode::join_topic(&self, topic_id: String, bootstrap_peers: Vec<String>) -> Result<(), CoreError>  (Faz 5)
+// LucideNode::on_network_changed(&self)
+// LucideNode::p2p_status(&self) -> String
+// LucideNode::transport_mode(&self) -> TransportMode
 // LucideNode::shutdown(&self)
 
-// CoreError: InvalidConfig(String) | InvalidMnemonic(String) | Crypto(String)
+// CoreError: InvalidConfig(String) | InvalidMnemonic(String) | Crypto(String) | Network(String)
 ```
+
+### Faz 4.1 Canlı P2P Semantiği
+- `start`, mnemonic'ten türetilen Ed25519 seed'ini doğrudan `iroh::SecretKey` olarak kullanır; **`iroh::EndpointId` == Lucide `Account ID`** (64 hex). Taşıma modu `RelayOnly` ise `clear_ip_transports()` ile doğrudan UDP adayları kapatılır; `custom_relays` boş değilse `RelayMode::Custom` kullanılır.
+- `send_text`: eşe canlı QUIC bağlantısı açıp imzalı/doldurulmuş çerçeveyi gönderir, `DeliveryAck` okuyana dek bekler (20 sn zaman aşımı). Başarıda 32 hex `msg_id` döner; eş çevrimdışıysa `CoreError::Network` döner ve Kotlin mesajı `QUEUED` durumunda tutar; ack sonrası `DELIVERED` olur.
+- `attach_listener` sonrası olaylar core worker thread'lerinde gelir; Kotlin uygulaması olayları ana dispatcher'a taşımalıdır (AppViewModel bunu yapar).
+- `on_network_changed`: Android `P2PForegroundService` (`ConnectivityManager.NetworkCallback`) Wi-Fi ↔ 4.5G/5G geçişlerinde tetikler; Rust tarafı `Endpoint::network_change()` çağırır.
 
 ### Yerel Şifreli Depolama (`v0.4` — Faz 3.2)
 - `LucideNode`, başlatmada mnemonic'ten türetilen 32 baytlık `db_key`'i `Zeroizing<[u8; 32]>` olarak tutar; mnemonic'i saklamaz ve başlatma sonunda bellekten siler.

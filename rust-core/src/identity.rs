@@ -33,6 +33,9 @@ pub struct IdentityKeys {
 pub(crate) struct IdentityMaterial {
     pub(crate) account_id: String,
     pub(crate) db_key: Zeroizing<[u8; 32]>,
+    /// 32-byte Ed25519 signing seed; doubles as the `iroh::SecretKey` seed so
+    /// that `iroh::EndpointId` == Lucide `Account ID` (Faz 4).
+    pub(crate) signing_seed: Zeroizing<[u8; 32]>,
 }
 
 /// Generates a fresh random 12-word English BIP-39 recovery phrase.
@@ -89,16 +92,30 @@ pub(crate) fn derive_identity_material(phrase: &str) -> Result<IdentityMaterial,
     Ok(IdentityMaterial {
         account_id: hex_encode(&verifying_key.to_bytes()),
         db_key,
+        signing_seed,
     })
 }
 
 /// Lowercase hex encoding used for account ids and keys.
-fn hex_encode(bytes: &[u8]) -> String {
+pub(crate) fn hex_encode(bytes: &[u8]) -> String {
     let mut out = String::with_capacity(bytes.len() * 2);
     for byte in bytes {
         out.push_str(&format!("{byte:02x}"));
     }
     out
+}
+
+/// Decodes a lowercase hex string of exactly `N` bytes.
+pub(crate) fn hex_decode<const N: usize>(hex: &str) -> Option<[u8; N]> {
+    if hex.len() != N * 2 {
+        return None;
+    }
+    let mut out = [0u8; N];
+    for (index, byte) in out.iter_mut().enumerate() {
+        let pair = &hex[index * 2..index * 2 + 2];
+        *byte = u8::from_str_radix(pair, 16).ok()?;
+    }
+    Some(out)
 }
 
 #[cfg(test)]

@@ -52,10 +52,22 @@
 - [x] Testler: encrypt/decrypt roundtrip + rastgele nonce, bozuk/kesik/yanlış anahtar reddi, zeroize testleri (17 test)
 
 ## Faz 4 — P2P 1-1 Mesajlaşma & E2EE
-- [ ] `iroh` `Endpoint` + `/lucide/dm/1` ALPN
-- [ ] NAT traversal / relay fallback + `on_network_changed()` yeniden bağlanma
-- [ ] X25519 + Double Ratchet (`ChaCha20-Poly1305`) 1-1 E2EE
-- [ ] ACK (iletildi/okundu) ve çevrimdışı kuyruk / gönüllü şifreli mailbox
+### Faz 4.1 — Canlı iroh QUIC + NAT Geçişi + RelayOnly (TAMAMLANDI)
+- [x] `iroh` 1.7 `Endpoint` + `/lucide/dm/1` ALPN; Ed25519 seed doğrudan `iroh::SecretKey` (`EndpointId` == `Account ID`)
+- [x] `TransportMode::DirectP2p` / `RelayOnly` (`clear_ip_transports()`: doğrudan UDP kapalı, yalnızca şifreli relay)
+- [x] 1024/4096/16384 B sabit kova padding + Ed25519 imzalı postcard çerçeveleri (`EnvelopeV1` v0.5)
+- [x] Canlı `send_text` + aynı bi-stream üzerinde `DeliveryAck`; eş çevrimdışıysa hata → Kotlin `QUEUED`
+- [x] UniFFI `ChatEventListener` + `ChatEvent` (MessageReceived/AckReceived/PeerStatusChanged/Error) + `attach_listener`/`on_network_changed`/`shutdown`/`p2p_status`
+- [x] İki yerel düğüm loopback iroh entegrasyon testi (`MessageReceived` + `AckReceived` doğrulanır)
+- [x] `P2PForegroundService` (`ConnectivityManager.NetworkCallback`, `FOREGROUND_SERVICE_DATA_SYNC`) + manifest izinleri
+- [x] AppViewModel canlı olay işleme: gelen mesaj otomatik kişi sohbeti, `QUEUED` → `DELIVERED`, `.enc` kaydı
+- [x] SettingsScreen P2P/Relay durum kartı + `DirectP2p` / `RelayOnly` seçici
+
+### Faz 4.2 — E2EE + PQ-Hybrid (SIRADA)
+- [ ] X25519 + Double Ratchet (`vodozemac`) 1-1 E2EE
+- [ ] `ml-kem` ML-KEM-768 PQ-Hybrid anahtar anlaşması (`HybridSharedSecret`)
+- [ ] Güvenlik Numarası (`safety_number`) SAS doğrulaması
+- [ ] ACK (okundu) ve çevrimdışı kuyruk / gönüllü şifreli mailbox
 
 ## Faz 5 — Telegram Özellikleri
 - [ ] `iroh-gossip` gruplar ve Ed25519 imzalı P2P kanallar (`/lucide/gossip/1`)

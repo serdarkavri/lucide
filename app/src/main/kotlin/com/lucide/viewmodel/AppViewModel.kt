@@ -4,6 +4,7 @@ import android.app.Application
 import android.content.Context
 import androidx.lifecycle.ViewModel
 import com.lucide.bridge.HardwareKeyStore
+import com.lucide.bridge.P2PForegroundService
 import com.lucide.data.Chat
 import com.lucide.data.ChatFolder
 import com.lucide.data.ChatKind
@@ -21,8 +22,11 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import uniffi.lucide_core.ChatEvent
+import uniffi.lucide_core.ChatEventListener
 import uniffi.lucide_core.LucideNode
 import uniffi.lucide_core.NodeConfig
+import uniffi.lucide_core.TransportMode
 import uniffi.lucide_core.generateMnemonic
 import uniffi.lucide_core.validateMnemonic
 import java.util.UUID
@@ -30,7 +34,12 @@ import java.util.UUID
 /** Rust cekirdeginin gercek durumu. */
 sealed interface CoreStatus {
     data object Loading : CoreStatus
-    data class Ready(val accountId: String, val health: String) : CoreStatus
+    data class Ready(
+        val accountId: String,
+        val health: String,
+        val p2pStatus: String,
+        val transportMode: TransportMode,
+    ) : CoreStatus
     data class Error(val message: String) : CoreStatus
 }
 
@@ -52,6 +61,7 @@ data class AppUiState(
     val restoreError: String? = null,
     val restoreSuccess: Boolean = false,
     val secureScreenEnabled: Boolean = true,
+    val transportMode: TransportMode = TransportMode.DIRECT_P2P,
 )
 
 /** Aktif klasor + arama sorgusuna gore sohbetleri suzer. */
@@ -88,15 +98,31 @@ class AppViewModel(application: Application) : ViewModel() {
     @Volatile
     private var closed: Boolean = false
 
+    /** Rust tarafindaki hex msg_id -> yerel UUID mesaj id eslemesi (ACK icin). */
+    private val remoteMsgIds = java.util.concurrent.ConcurrentHashMap<String, String>()
+
     private val settingsPrefs =
         application.getSharedPreferences(SETTINGS_PREFS, Context.MODE_PRIVATE)
 
     private val _uiState = MutableStateFlow(
         AppUiState(
             secureScreenEnabled = settingsPrefs.getBoolean(KEY_SECURE_SCREEN, true),
+            transportMode = settingsPrefs.getString(KEY_TRANSPORT_MODE, null)
+                ?.let { runCatching { TransportMode.valueOf(it) }.getOrNull() }
+                ?: TransportMode.DIRECT_P2P,
         ),
     )
     val uiState: StateFlow<AppUiState> = _uiState.asStateFlow()
+
+    /**
+     * Rust'tan gelen canli P2P olaylarini ana is parcacigina tasiyip isler.
+     * UniFFI callback'i core worker thread'lerinde cagrilir; asla bloklamaz.
+     */
+    private val chatListener = object : ChatEventListener {
+        override fun onEvent(event: ChatEvent) {
+            scope.launch { handleCoreEvent(event) }
+        }
+    }
 
     init {
         scope.launch {
@@ -120,7 +146,8 @@ class AppViewModel(application: Application) : ViewModel() {
         }
     }
 
-    private suspend fun startCore(mnemonic: String) {
+    private suspend fun startCore(mnemonic: String, mode: TransportMode? = null) {
+        val transportMode = mode ?: _uiState.value.transportMode
         currentMnemonic = mnemonic
         _uiState.update { it.copy(core = CoreStatus.Loading) }
         val result: CoreStatus = withContext(Dispatchers.IO) {
@@ -130,12 +157,15 @@ class AppViewModel(application: Application) : ViewModel() {
                     NodeConfig(
                         dataDir = dataDir,
                         mnemonic = mnemonic,
+                        transportMode = transportMode,
                         customRelays = emptyList(),
                     )
                 )
                 val ready = CoreStatus.Ready(
                     accountId = started.accountId(),
                     health = started.healthCheck(),
+                    p2pStatus = started.p2pStatus(),
+                    transportMode = started.transportMode(),
                 )
                 val attached = synchronized(nodeLock) {
                     if (closed) {
@@ -146,6 +176,13 @@ class AppViewModel(application: Application) : ViewModel() {
                     }
                 }
                 if (attached) {
+                    // Canli P2P olaylarini dinlemeye basla ve ag izleme servisini ac.
+                    runCatching { started.attachListener(chatListener) }
+                    P2PForegroundService.setNetworkChangeListener {
+                        val active = synchronized(nodeLock) { node }
+                        runCatching { active?.onNetworkChanged() }
+                    }
+                    runCatching { P2PForegroundService.start(application) }
                     ready
                 } else {
                     runCatching { started.close() }
@@ -204,6 +241,57 @@ class AppViewModel(application: Application) : ViewModel() {
         }
     }
 
+    /** Rust'tan gelen canli P2P olaylarini ana is parcaciginda uygular. */
+    private suspend fun handleCoreEvent(event: ChatEvent) {
+        when (event) {
+            is ChatEvent.MessageReceived -> {
+                val current = _uiState.value
+                val existing = current.chats.firstOrNull {
+                    it.kind == ChatKind.CONTACT && it.accountId == event.senderId
+                }
+                val chat = existing ?: buildChat(ChatKind.CONTACT, event.senderId)
+                val chats = if (existing != null) {
+                    current.chats
+                } else {
+                    val saved = current.chats.firstOrNull { it.kind == ChatKind.SAVED }
+                    listOfNotNull(saved, chat) + current.chats.filter { it.kind != ChatKind.SAVED }
+                }
+                val ttlSec = event.ttlSec.toInt()
+                val message = LocalMessage(
+                    id = UUID.randomUUID().toString(),
+                    chatId = chat.id,
+                    senderId = event.senderId,
+                    body = event.text,
+                    timestampMs = event.timestampMs.toLong(),
+                    replyToId = event.replyTo,
+                    ttlSec = ttlSec,
+                    expiresAtMs = if (ttlSec > 0) event.timestampMs.toLong() + ttlSec * 1000L else null,
+                    status = MessageStatus.DELIVERED,
+                )
+                val messages = LocalChatStore.purgeExpiredMessages(
+                    current.messages + message, System.currentTimeMillis(),
+                )
+                val refreshed = LocalChatStore.refreshChatPreviews(chats, messages)
+                _uiState.update { it.copy(chats = refreshed, messages = messages) }
+                persistCurrent()
+            }
+            is ChatEvent.AckReceived -> {
+                if (!event.delivered) return
+                val localId = remoteMsgIds[event.msgId] ?: return
+                val current = _uiState.value
+                val target = current.messages.firstOrNull { it.id == localId } ?: return
+                if (target.status == MessageStatus.DELIVERED) return
+                val messages = current.messages.map { message ->
+                    if (message.id == localId) message.copy(status = MessageStatus.DELIVERED) else message
+                }
+                _uiState.update { it.copy(messages = messages) }
+                persistCurrent()
+            }
+            is ChatEvent.PeerStatusChanged -> Unit
+            is ChatEvent.Error -> Unit
+        }
+    }
+
     /** Aktif Rust cekirdeginin db_key'i ile yerel veriyi ChaCha20-Poly1305 ile sifreler. */
     private fun encryptLocalData(plaintext: ByteArray): ByteArray {
         val active = synchronized(nodeLock) { node }
@@ -222,6 +310,17 @@ class AppViewModel(application: Application) : ViewModel() {
         if (_uiState.value.secureScreenEnabled == enabled) return
         settingsPrefs.edit().putBoolean(KEY_SECURE_SCREEN, enabled).apply()
         _uiState.update { it.copy(secureScreenEnabled = enabled) }
+    }
+
+    /** Tasima modunu degistirir: tercihi kaydedip core'u yeni modla yeniden baslatir. */
+    fun setTransportMode(mode: TransportMode) {
+        if (_uiState.value.transportMode == mode) return
+        settingsPrefs.edit().putString(KEY_TRANSPORT_MODE, mode.name).apply()
+        _uiState.update { it.copy(transportMode = mode) }
+        scope.launch {
+            val mnemonic = currentMnemonic ?: prepareIdentity()
+            startCore(mnemonic, mode)
+        }
     }
 
     fun retryCore() {
@@ -472,6 +571,37 @@ class AppViewModel(application: Application) : ViewModel() {
         val chats = LocalChatStore.refreshChatPreviews(current.chats, messages)
         _uiState.update { it.copy(messages = messages, chats = chats) }
         persistCurrent()
+
+        // Kisi sohbeti: canli iroh QUIC uzerinden gonder; ack alinirsa DELIVERED.
+        if (chat.kind == ChatKind.CONTACT) {
+            val peerId = chat.accountId ?: return
+            val remoteReplyTo = validReplyToId?.let { remoteMsgIds[it] }
+            scope.launch {
+                val remoteId = withContext(Dispatchers.IO) {
+                    runCatching {
+                        val active = synchronized(nodeLock) { node } ?: return@runCatching null
+                        active.sendText(peerId, body, remoteReplyTo, ttlSec.toUInt())
+                    }.getOrNull()
+                }
+                if (remoteId != null) {
+                    remoteMsgIds[remoteId] = message.id
+                    markMessageDelivered(message.id)
+                }
+                // Hata durumunda mesaj QUEUED kalir; kullaniciya hata gosterilmez.
+            }
+        }
+    }
+
+    /** DeliveryAck sonrasi mesaji DELIVERED durumuna gecirir. */
+    private fun markMessageDelivered(messageId: String) {
+        val current = _uiState.value
+        val target = current.messages.firstOrNull { it.id == messageId } ?: return
+        if (target.status == MessageStatus.DELIVERED) return
+        val messages = current.messages.map { message ->
+            if (message.id == messageId) message.copy(status = MessageStatus.DELIVERED) else message
+        }
+        _uiState.update { it.copy(messages = messages) }
+        persistCurrent()
     }
 
     fun togglePin(messageId: String) {
@@ -575,6 +705,7 @@ class AppViewModel(application: Application) : ViewModel() {
     override fun onCleared() {
         closed = true
         closeNode()
+        runCatching { P2PForegroundService.stop(application) }
         scope.cancel()
         super.onCleared()
     }
@@ -582,6 +713,7 @@ class AppViewModel(application: Application) : ViewModel() {
     companion object {
         private const val SETTINGS_PREFS = "lucide_prefs"
         private const val KEY_SECURE_SCREEN = "secure_screen_enabled"
+        private const val KEY_TRANSPORT_MODE = "transport_mode"
         private val ACCOUNT_ID_REGEX = Regex("^[0-9a-fA-F]{64}$")
     }
 }

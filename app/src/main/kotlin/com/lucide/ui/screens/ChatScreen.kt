@@ -19,6 +19,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
@@ -653,13 +654,36 @@ private fun MessageBubble(
                         )
                         if (outgoing) {
                             Spacer(Modifier.width(4.dp))
-                            val saved = message.status == MessageStatus.LOCAL_SAVED
-                            Icon(
-                                imageVector = if (saved) LucideIcons.Check else LucideIcons.Clock,
-                                contentDescription = if (saved) "Yerel kayıtlı" else "Kuyrukta",
-                                tint = if (saved) LucidePalette.Accent else LucidePalette.TextSecondary,
-                                modifier = Modifier.size(12.dp),
-                            )
+                            when (message.status) {
+                                MessageStatus.LOCAL_SAVED -> Icon(
+                                    imageVector = LucideIcons.Check,
+                                    contentDescription = "Yerel kayıtlı",
+                                    tint = LucidePalette.Accent,
+                                    modifier = Modifier.size(12.dp),
+                                )
+                                MessageStatus.DELIVERED -> Row(verticalAlignment = Alignment.CenterVertically) {
+                                    Icon(
+                                        imageVector = LucideIcons.Check,
+                                        contentDescription = "İletildi",
+                                        tint = LucidePalette.Accent,
+                                        modifier = Modifier.size(12.dp),
+                                    )
+                                    Icon(
+                                        imageVector = LucideIcons.Check,
+                                        contentDescription = null,
+                                        tint = LucidePalette.Accent,
+                                        modifier = Modifier
+                                            .size(12.dp)
+                                            .offset(x = (-6).dp),
+                                    )
+                                }
+                                MessageStatus.QUEUED -> Icon(
+                                    imageVector = LucideIcons.Clock,
+                                    contentDescription = "Kuyrukta",
+                                    tint = LucidePalette.TextSecondary,
+                                    modifier = Modifier.size(12.dp),
+                                )
+                            }
                         }
                     }
                 }

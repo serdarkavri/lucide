@@ -4,12 +4,19 @@
 //! `nativePing()` entry used by `com.lucide.bridge.NativeBridge`.
 //! Since Phase 3.1 `account_id()` is the real Ed25519 public key derived from
 //! the BIP-39 mnemonic in `NodeConfig` (see `crate::identity`).
+//! Since Phase 4.1 `start` also binds the live `iroh` QUIC transport
+//! (`crate::network`) whose `EndpointId` equals the Account ID, and exposes
+//! `ChatEventListener`, `send_text`, `on_network_changed` and `shutdown`.
 
 use chacha20poly1305::aead::{Aead, KeyInit};
 use chacha20poly1305::{ChaCha20Poly1305, Nonce};
 use std::ffi::{c_char, c_void, CString};
 use std::sync::Arc;
 use zeroize::Zeroizing;
+
+use crate::network::{
+    core_runtime, ChatEventListener, LucideTransport, TransportMode, SEND_TIMEOUT,
+};
 
 /// ChaCha20-Poly1305 nonce length in bytes (96-bit random nonce).
 const LOCAL_NONCE_LEN: usize = 12;
@@ -23,6 +30,8 @@ pub struct NodeConfig {
     pub data_dir: String,
     /// BIP-39 English recovery phrase (12/24 words) of the local identity.
     pub mnemonic: String,
+    /// IP privacy / speed transport mode (Phase 4.1).
+    pub transport_mode: TransportMode,
     /// Optional self-hosted or community relay URLs.
     pub custom_relays: Vec<String>,
 }
@@ -40,15 +49,28 @@ pub enum CoreError {
     /// Local ChaCha20-Poly1305 encryption, decryption or RNG failure.
     #[error("crypto error: {0}")]
     Crypto(String),
+    /// Live P2P transport failure (peer unreachable, invalid id, timeout...).
+    #[error("network error: {0}")]
+    Network(String),
 }
 
-/// Minimal node handle. Real P2P state will be added in later phases.
-#[derive(Debug, uniffi::Object)]
+/// Node handle with the live `iroh` QUIC transport (Phase 4.1).
+#[derive(uniffi::Object)]
 pub struct LucideNode {
     _config: NodeConfig,
     account_id: String,
     /// 32-byte local storage key derived from the recovery phrase, zeroized on drop.
     db_key: Zeroizing<[u8; 32]>,
+    /// Live P2P transport: endpoint, listener and stream tasks.
+    transport: Arc<LucideTransport>,
+}
+
+impl std::fmt::Debug for LucideNode {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("LucideNode")
+            .field("account_id", &self.account_id)
+            .finish_non_exhaustive()
+    }
 }
 
 /// Builds the ChaCha20-Poly1305 cipher from the local database key.
@@ -62,8 +84,9 @@ fn ping_message() -> String {
 
 #[uniffi::export]
 impl LucideNode {
-    /// Validates config, derives the Ed25519 identity from the mnemonic and
-    /// creates a node handle. The mnemonic is wiped and not retained by the node.
+    /// Validates config, derives the Ed25519 identity from the mnemonic, binds
+    /// the live `iroh` QUIC transport (`EndpointId` == Account ID) and creates
+    /// a node handle. The mnemonic is wiped and not retained by the node.
     #[uniffi::constructor]
     pub fn start(mut config: NodeConfig) -> Result<Arc<Self>, CoreError> {
         if config.data_dir.trim().is_empty() {
@@ -73,10 +96,20 @@ impl LucideNode {
         }
         let mnemonic = Zeroizing::new(std::mem::take(&mut config.mnemonic));
         let identity = crate::identity::derive_identity_material(mnemonic.as_str())?;
+        // Ed25519 signing seed doubles as the iroh secret key: iroh::EndpointId
+        // is therefore identical to the Lucide Account ID.
+        let signer = iroh::SecretKey::from_bytes(&identity.signing_seed);
+        let transport = core_runtime().block_on(LucideTransport::bind(
+            signer,
+            config.transport_mode,
+            &config.custom_relays,
+        ))?;
+        debug_assert_eq!(transport.endpoint_id().to_string(), identity.account_id);
         Ok(Arc::new(Self {
             _config: config,
             account_id: identity.account_id,
             db_key: identity.db_key,
+            transport,
         }))
     }
 
@@ -88,6 +121,59 @@ impl LucideNode {
     /// Returns a static health string proving the core is loaded and callable.
     pub fn health_check(&self) -> String {
         ping_message()
+    }
+
+    /// Attaches the live event listener. Events arrive on core worker threads;
+    /// the Kotlin implementation must dispatch to the main dispatcher itself.
+    pub fn attach_listener(&self, listener: Box<dyn ChatEventListener>) {
+        self.transport.set_listener(listener);
+    }
+
+    /// Opens a live QUIC connection to `peer_id` (64 hex Account ID), sends the
+    /// padded + Ed25519-signed text envelope and waits for `DeliveryAck`.
+    /// Returns the 32-hex message id on success. If the peer is offline this
+    /// fails with `CoreError::Network`; Kotlin keeps the message `QUEUED`.
+    pub fn send_text(
+        &self,
+        peer_id: String,
+        text: String,
+        reply_to: Option<String>,
+        ttl_sec: u32,
+    ) -> Result<String, CoreError> {
+        let reply_to = match reply_to {
+            None => None,
+            Some(hex) => {
+                let bytes = crate::identity::hex_decode::<16>(hex.trim()).ok_or_else(|| {
+                    CoreError::Network(format!("invalid reply_to message id: {hex}"))
+                })?;
+                Some(bytes)
+            }
+        };
+        let transport = self.transport.clone();
+        let future = transport.send_text(&peer_id, text, reply_to, ttl_sec);
+        core_runtime()
+            .block_on(tokio::time::timeout(SEND_TIMEOUT, future))
+            .map_err(|_| CoreError::Network("send timed out; peer may be offline".to_string()))?
+    }
+
+    /// Notifies iroh of a potential network change (Wi-Fi <-> mobile switch).
+    pub fn on_network_changed(&self) {
+        core_runtime().block_on(self.transport.network_change());
+    }
+
+    /// Gracefully closes the QUIC endpoint and stops all transport tasks.
+    pub fn shutdown(&self) {
+        core_runtime().block_on(self.transport.shutdown());
+    }
+
+    /// Human-readable transport status for the settings screen.
+    pub fn p2p_status(&self) -> String {
+        self.transport.status()
+    }
+
+    /// Active transport mode.
+    pub fn transport_mode(&self) -> TransportMode {
+        self.transport.mode()
     }
 
     /// Encrypts local app state with `db_key` using ChaCha20-Poly1305.
@@ -123,6 +209,14 @@ impl LucideNode {
         cipher
             .decrypt(&nonce, body)
             .map_err(|_| CoreError::Crypto("authentication failed".to_string()))
+    }
+}
+
+impl Drop for LucideNode {
+    fn drop(&mut self) {
+        // UniFFI's `close()` (Kotlin) lands here; ensure the endpoint is
+        // always closed even if the app never called `shutdown()`.
+        let _ = core_runtime().block_on(self.transport.shutdown());
     }
 }
 
@@ -177,6 +271,7 @@ mod tests {
         NodeConfig {
             data_dir: "/tmp/lucide".to_string(),
             mnemonic: mnemonic.to_string(),
+            transport_mode: TransportMode::DirectP2p,
             custom_relays: vec![],
         }
     }

@@ -20,10 +20,11 @@ enum class ChatFolder {
     CHANNELS,
 }
 
-/** Yerel mesajin iletim durumu (P2P ag katmani Faz 4'te baglanacak). */
+/** Yerel mesajin iletim durumu (P2P ag katmani Faz 4.1'de baglandi). */
 enum class MessageStatus {
     LOCAL_SAVED,
     QUEUED,
+    DELIVERED,
 }
 
 /** Faz 2.2 yerel mesaj kaydi (Faz 3'te Rust SQLCipher'a tasinacak). */

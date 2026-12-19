@@ -6,6 +6,7 @@
 
 pub mod ffi;
 pub mod identity;
+pub mod network;
 
 pub use ffi::{CoreError, LucideNode, NodeConfig};
 pub use identity::IdentityKeys;

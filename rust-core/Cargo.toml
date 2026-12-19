@@ -21,3 +21,10 @@ blake3 = "1.8"
 getrandom = "0.4"
 zeroize = "1.9"
 chacha20poly1305 = { version = "0.11", features = ["zeroize"] }
+# P2P transport (Faz 4): saf Rust QUIC + hole punching + şifreli relay (C/OpenSSL yok).
+# Varsayılan özellikler rustls/ring tabanlıdır; cargo-ndk aarch64-linux-android uyumludur.
+iroh = "1.7"
+tokio = { version = "1", features = ["rt-multi-thread", "sync", "time", "io-util", "macros"] }
+serde = { version = "1", features = ["derive"] }
+postcard = { version = "1.2", features = ["alloc"] }
+uuid = { version = "1.29", features = ["v7"] }
