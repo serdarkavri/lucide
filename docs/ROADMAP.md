@@ -92,3 +92,7 @@
 - [x] Ayarlar → Topluluk Servis Düğümleri yönetimi ve benzersiz `@kullanıcıadı` tescil/yenileme kartı
 - [x] Yeni Sohbet penceresinde `@kullanıcıadı` ile doğrudan kişi bulma ve ekleme
 - [x] Uygulama açılışında ve ağ değişiminde otomatik `sync_mailbox()` arka plan çekimi
+### Faz 6.3 — Düğümler Arası Gossip Mesh, Deterministik CRDT & VPS Yayını (TAMAMLANDI)
+- [x] `lucide-node` düğümleri arası gerçek zamanlı `iroh-gossip` (`/lucide/node-mesh/1`) + `/lucide/sync/1` anti-entropy `@kullanıcıadı` çoğaltması
+- [x] Deterministik CRDT çakışma çözümü (varış sırasından bağımsız tek sahip yakınsaması) + düğüm kapanışına dayanıklılık testi
+- [x] `lucide-node` CLI `--data-dir`, `--peers` / `LUCIDE_PEERS`, `--private` modları ve Linux `x86_64` / `aarch64` CI ikilileri + `docs/SERVICE_NODE.md`

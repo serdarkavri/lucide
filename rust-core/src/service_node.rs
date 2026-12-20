@@ -10,17 +10,24 @@
 //!   14 gün); alıcı çevrimiçi olduğunda zaman damgalı Ed25519 imzalı `Fetch` isteğiyle
 //!   mesajlarını çekip kendi cihazında çözer.
 
+use std::cmp::Reverse;
 use std::collections::{HashMap, VecDeque};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
+use bytes::Bytes;
+use futures_lite::StreamExt;
+use iroh::address_lookup::memory::MemoryLookup;
 use iroh::endpoint::presets;
 use iroh::endpoint::Connection;
 use iroh::protocol::{AcceptError, ProtocolHandler, Router};
-use iroh::{Endpoint, EndpointAddr, PublicKey, SecretKey, Signature};
+use iroh::{Endpoint, EndpointAddr, EndpointId, PublicKey, SecretKey, Signature};
+use iroh_gossip::{Event as GossipEvent, Gossip, TopicId};
 use serde::{Deserialize, Serialize};
+use tokio::sync::mpsc;
+use tokio::task::JoinHandle;
 
 use crate::ffi::CoreError;
 use crate::identity::hex_encode;
@@ -29,6 +36,19 @@ use crate::identity::hex_encode;
 pub const NAMES_ALPN: &[u8] = b"/lucide/names/1";
 /// Sıfır-bilgi çevrimdışı şifreli posta kutusu ALPN'i.
 pub const MAILBOX_ALPN: &[u8] = b"/lucide/mailbox/1";
+/// Düğümler arası anti-entropy `@kullanıcıadı` anlık görüntü eşitleme ALPN'i (Faz 6.3).
+pub const NODE_SYNC_ALPN: &[u8] = b"/lucide/sync/1";
+/// Düğümler arası gerçek zamanlı `iroh-gossip` isim çoğaltma ALPN'i (Faz 6.3).
+pub const NODE_MESH_ALPN: &[u8] = b"/lucide/node-mesh/1";
+/// Tek bir `/lucide/sync/1` anlık görüntü yanıtının azami bayt boyutu (4 MiB).
+pub const MAX_SYNC_RPC_BYTES: usize = 4 * 1024 * 1024;
+/// Arka plan anti-entropy eşitleme aralığı (saniye).
+pub const SYNC_INTERVAL_SECS: u64 = 300;
+
+/// Tüm topluluk servis düğümlerinin paylaştığı deterministik `@kullanıcıadı` gossip konusu.
+pub fn names_mesh_topic_id() -> [u8; 32] {
+    *blake3::hash(b"lucide/v1/service-node-names-mesh").as_bytes()
+}
 
 /// Anti-squatting BLAKE3 Proof-of-Work zorluğu (16 bit ≈ 65.536 özet; telefonda hızlı, botlara pahalı).
 pub const NAME_POW_DIFFICULTY_BITS: u32 = 16;
@@ -263,6 +283,24 @@ pub enum MailboxRpcResponse {
     Error(String),
 }
 
+/// `/lucide/sync/1` düğümler arası anlık görüntü eşitleme istekleri.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub enum SyncRpcRequest {
+    PullNames,
+}
+
+/// `/lucide/sync/1` düğümler arası anlık görüntü eşitleme yanıtları.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub enum SyncRpcResponse {
+    Names(Vec<NameRecord>),
+}
+
+/// `/lucide/node-mesh/1` gossip ağı üzerinden düğümler arasında yayınlanan mesajlar.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+enum MeshMessage {
+    NameUpsert(NameRecord),
+}
+
 /// `MailboxRpcRequest::Fetch` için kanonik imza baytları.
 pub fn mailbox_fetch_signing_bytes(recipient_id: &[u8; 32], timestamp_ms: u64) -> Vec<u8> {
     let mut out = Vec::with_capacity(64);
@@ -430,10 +468,69 @@ impl ServiceStore {
             }
         }
     }
+
+    /// Deterministik CRDT çakışma çözümü (Faz 6.3):
+    /// İki düğümde aynı `@kullanıcıadı` için farklı kayıtlar üretilirse tüm düğümler
+    /// varış sırasından bağımsız olarak aynı tek kayda yakınsar (değişmeli/birleşmeli).
+    fn record_wins_conflict(incoming: &NameRecord, existing: &NameRecord) -> bool {
+        let in_pow = name_pow_hash(
+            &incoming.name,
+            &incoming.owner_id,
+            incoming.seq,
+            incoming.pow_nonce,
+        );
+        let ex_pow = name_pow_hash(
+            &existing.name,
+            &existing.owner_id,
+            existing.seq,
+            existing.pow_nonce,
+        );
+        if incoming.owner_id == existing.owner_id {
+            (incoming.seq, incoming.registered_at_ms, Reverse(in_pow))
+                > (existing.seq, existing.registered_at_ms, Reverse(ex_pow))
+        } else {
+            // Farklı sahipler arası deterministik toplam sıralama:
+            // daha erken dakika dilimi, aynı dakikada daha küçük BLAKE3 PoW özeti kazanır.
+            (incoming.registered_at_ms / 60_000, in_pow)
+                < (existing.registered_at_ms / 60_000, ex_pow)
+        }
+    }
+
+    /// Gossip veya `/lucide/sync/1` üzerinden gelen doğrulanmış `@kullanıcıadı` kaydını birleştirir.
+    fn merge_replicated_name(&self, incoming: NameRecord) -> bool {
+        let now = now_ms();
+        if incoming.verify(now).is_err() {
+            return false;
+        }
+        let mut guard = self.data.lock().expect("service store lock poisoned");
+        if let Some(existing) = guard.names.get(&incoming.name) {
+            if existing.expires_at_ms > now && !Self::record_wins_conflict(&incoming, existing) {
+                return false;
+            }
+        }
+        guard.names.insert(incoming.name.clone(), incoming);
+        self.persist_locked(&guard);
+        true
+    }
+
+    /// Süresi dolmamış tüm `@kullanıcıadı` kayıtlarının anlık görüntüsünü döner.
+    fn active_names_snapshot(&self) -> Vec<NameRecord> {
+        let now = now_ms();
+        let guard = self.data.lock().expect("service store lock poisoned");
+        guard
+            .names
+            .values()
+            .filter(|rec| rec.expires_at_ms > now)
+            .cloned()
+            .collect()
+    }
 }
 
 #[derive(Clone)]
-struct NamesProtocolHandler(Arc<ServiceStore>);
+struct NamesProtocolHandler {
+    store: Arc<ServiceStore>,
+    broadcast_tx: Option<mpsc::UnboundedSender<NameRecord>>,
+}
 
 impl std::fmt::Debug for NamesProtocolHandler {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -443,9 +540,11 @@ impl std::fmt::Debug for NamesProtocolHandler {
 
 impl ProtocolHandler for NamesProtocolHandler {
     async fn accept(&self, connection: Connection) -> Result<(), AcceptError> {
-        let store = self.0.clone();
+        let store = self.store.clone();
+        let broadcast_tx = self.broadcast_tx.clone();
         while let Ok((mut send, mut recv)) = connection.accept_bi().await {
             let st = store.clone();
+            let tx = broadcast_tx.clone();
             tokio::spawn(async move {
                 let Ok(raw) = recv.read_to_end(MAX_SERVICE_RPC_BYTES).await else {
                     return;
@@ -454,6 +553,11 @@ impl ProtocolHandler for NamesProtocolHandler {
                     Ok(req) => st.handle_name_request(req),
                     Err(_) => NameRpcResponse::Error("invalid name rpc request".to_string()),
                 };
+                if let NameRpcResponse::Registered(ref record) = response {
+                    if let Some(ref btx) = tx {
+                        let _ = btx.send(record.clone());
+                    }
+                }
                 if let Ok(bytes) = postcard::to_allocvec(&response) {
                     let _ = send.write_all(&bytes).await;
                     let _ = send.finish();
@@ -496,15 +600,95 @@ impl ProtocolHandler for MailboxProtocolHandler {
     }
 }
 
-/// Çalışan bir Lucide Topluluk Servis Düğümü (`/lucide/names/1` + `/lucide/mailbox/1`).
+#[derive(Clone)]
+struct SyncProtocolHandler(Arc<ServiceStore>);
+
+impl std::fmt::Debug for SyncProtocolHandler {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("SyncProtocolHandler")
+    }
+}
+
+impl ProtocolHandler for SyncProtocolHandler {
+    async fn accept(&self, connection: Connection) -> Result<(), AcceptError> {
+        let store = self.0.clone();
+        while let Ok((mut send, mut recv)) = connection.accept_bi().await {
+            let st = store.clone();
+            tokio::spawn(async move {
+                let Ok(raw) = recv.read_to_end(MAX_SERVICE_RPC_BYTES).await else {
+                    return;
+                };
+                if let Ok(SyncRpcRequest::PullNames) = postcard::from_bytes::<SyncRpcRequest>(&raw)
+                {
+                    let resp = SyncRpcResponse::Names(st.active_names_snapshot());
+                    if let Ok(bytes) = postcard::to_allocvec(&resp) {
+                        let _ = send.write_all(&bytes).await;
+                        let _ = send.finish();
+                    }
+                }
+            });
+        }
+        Ok(())
+    }
+}
+
+/// Uzak bir eş servis düğümünden `/lucide/sync/1` ile aktif `@kullanıcıadı` kayıtlarını çeker.
+async fn pull_names_from_peer(endpoint: &Endpoint, store: &ServiceStore, peer: PublicKey) -> usize {
+    if peer == endpoint.id() {
+        return 0;
+    }
+    let Ok(Ok(conn)) =
+        tokio::time::timeout(Duration::from_secs(6), endpoint.connect(peer, NODE_SYNC_ALPN)).await
+    else {
+        return 0;
+    };
+    let Ok((mut send, mut recv)) = conn.open_bi().await else {
+        return 0;
+    };
+    let Ok(req_bytes) = postcard::to_allocvec(&SyncRpcRequest::PullNames) else {
+        return 0;
+    };
+    if send.write_all(&req_bytes).await.is_err() || send.finish().is_err() {
+        return 0;
+    }
+    let Ok(Ok(raw)) =
+        tokio::time::timeout(Duration::from_secs(10), recv.read_to_end(MAX_SYNC_RPC_BYTES)).await
+    else {
+        return 0;
+    };
+    let Ok(SyncRpcResponse::Names(records)) = postcard::from_bytes::<SyncRpcResponse>(&raw) else {
+        return 0;
+    };
+    let mut merged = 0usize;
+    for rec in records {
+        if store.merge_replicated_name(rec) {
+            merged += 1;
+        }
+    }
+    merged
+}
+
+/// Çalışan bir Lucide Topluluk Servis Düğümü (`/lucide/names/1` + `/lucide/mailbox/1` + Faz 6.3 Gossip Mesh).
 pub struct LucideServiceNode {
     endpoint: Endpoint,
     router: Router,
+    store: Arc<ServiceStore>,
+    tasks: Vec<JoinHandle<()>>,
 }
 
 impl LucideServiceNode {
     /// Gerçek internet/n0 ağı üzerinde kalıcı topluluk servis düğümü başlatır.
     pub async fn bind(data_dir: Option<PathBuf>, secret_key: SecretKey) -> Result<Self, CoreError> {
+        Self::bind_with_peers(data_dir, secret_key, Vec::new(), false).await
+    }
+
+    /// Eş düğüm listesi (`peers`) ve isteğe bağlı izole mod (`private_mode`) ile servis düğümü başlatır.
+    pub async fn bind_with_peers(
+        data_dir: Option<PathBuf>,
+        secret_key: SecretKey,
+        peers: Vec<PublicKey>,
+        private_mode: bool,
+    ) -> Result<Self, CoreError> {
         // Termux/Android CLI ortamında JNI Android Context bulunmadığından
         // `with_system_defaults()` (`ndk-context`) çağrılmadan doğrudan DoH
         // çözümleyici kullanılır; Linux/VPS/Raspberry Pi'de de sorunsuz çalışır.
@@ -522,7 +706,7 @@ impl LucideServiceNode {
             .bind()
             .await
             .map_err(|err| CoreError::Network(format!("service node bind failed: {err}")))?;
-        Ok(Self::from_endpoint(endpoint, data_dir))
+        Self::from_endpoint_with_peers(endpoint, data_dir, peers, private_mode).await
     }
 
     /// Loopback testleri için yerel servis düğümü başlatır.
@@ -534,16 +718,143 @@ impl LucideServiceNode {
             .bind()
             .await
             .map_err(|err| CoreError::Network(format!("loopback bind failed: {err}")))?;
-        Ok(Self::from_endpoint(endpoint, None))
+        Self::from_endpoint_with_peers(endpoint, None, Vec::new(), true).await
     }
 
-    fn from_endpoint(endpoint: Endpoint, data_dir: Option<PathBuf>) -> Self {
+    /// Loopback çoklu düğüm mesh testleri için yerel servis düğümü başlatır.
+    pub async fn bind_loopback_with_peers(
+        secret_key: SecretKey,
+        lookup: MemoryLookup,
+        peers: Vec<PublicKey>,
+        private_mode: bool,
+    ) -> Result<Self, CoreError> {
+        let endpoint = Endpoint::builder(presets::Minimal)
+            .secret_key(secret_key)
+            .address_lookup(lookup)
+            .bind_addr("127.0.0.1:0")
+            .map_err(|err| CoreError::Network(format!("loopback addr failed: {err}")))?
+            .bind()
+            .await
+            .map_err(|err| CoreError::Network(format!("loopback bind failed: {err}")))?;
+        Self::from_endpoint_with_peers(endpoint, None, peers, private_mode).await
+    }
+
+    async fn from_endpoint_with_peers(
+        endpoint: Endpoint,
+        data_dir: Option<PathBuf>,
+        peers: Vec<PublicKey>,
+        private_mode: bool,
+    ) -> Result<Self, CoreError> {
         let store = Arc::new(ServiceStore::open(data_dir));
+        let mut tasks = Vec::new();
+        let filtered_peers: Vec<EndpointId> = peers
+            .into_iter()
+            .filter(|peer| *peer != endpoint.id())
+            .collect();
+
+        if private_mode {
+            let router = Router::builder(endpoint.clone())
+                .accept(
+                    NAMES_ALPN,
+                    NamesProtocolHandler {
+                        store: store.clone(),
+                        broadcast_tx: None,
+                    },
+                )
+                .accept(MAILBOX_ALPN, MailboxProtocolHandler(store.clone()))
+                .spawn();
+            return Ok(Self {
+                endpoint,
+                router,
+                store,
+                tasks,
+            });
+        }
+
+        let gossip = Gossip::builder()
+            .max_message_size(MAX_SERVICE_RPC_BYTES)
+            .alpn(NODE_MESH_ALPN)
+            .spawn(endpoint.clone());
+        let (broadcast_tx, mut broadcast_rx) = mpsc::unbounded_channel::<NameRecord>();
         let router = Router::builder(endpoint.clone())
-            .accept(NAMES_ALPN, NamesProtocolHandler(store.clone()))
-            .accept(MAILBOX_ALPN, MailboxProtocolHandler(store))
+            .accept(
+                NAMES_ALPN,
+                NamesProtocolHandler {
+                    store: store.clone(),
+                    broadcast_tx: Some(broadcast_tx),
+                },
+            )
+            .accept(MAILBOX_ALPN, MailboxProtocolHandler(store.clone()))
+            .accept(NODE_SYNC_ALPN, SyncProtocolHandler(store.clone()))
+            .accept(NODE_MESH_ALPN, gossip.clone())
             .spawn();
-        Self { endpoint, router }
+
+        let topic = gossip
+            .subscribe(TopicId::from(names_mesh_topic_id()), filtered_peers.clone())
+            .await
+            .map_err(|err| CoreError::Network(format!("node mesh subscribe failed: {err}")))?;
+        let (sender, mut receiver) = topic.split();
+
+        // 1) Yeni tescil edilen `@kullanıcıadı` kayıtlarını anında mesh ağına yayınla.
+        let bcast_handle = tokio::spawn(async move {
+            while let Some(record) = broadcast_rx.recv().await {
+                if let Ok(bytes) = postcard::to_allocvec(&MeshMessage::NameUpsert(record)) {
+                    let _ = sender.broadcast(Bytes::from(bytes)).await;
+                }
+            }
+        });
+        tasks.push(bcast_handle);
+
+        // 2) Eş düğümlerden gelen gossip kayıtlarını doğrula + birleştir; yeni komşu
+        //    katıldığında `/lucide/sync/1` ile geçmiş kayıtları da çek.
+        let recv_store = store.clone();
+        let recv_ep = endpoint.clone();
+        let recv_handle = tokio::spawn(async move {
+            while let Some(event) = receiver.next().await {
+                match event {
+                    Ok(GossipEvent::Received(msg)) => {
+                        if let Ok(MeshMessage::NameUpsert(rec)) =
+                            postcard::from_bytes::<MeshMessage>(&msg.content)
+                        {
+                            recv_store.merge_replicated_name(rec);
+                        }
+                    }
+                    Ok(GossipEvent::NeighborUp(peer)) => {
+                        let ep = recv_ep.clone();
+                        let st = recv_store.clone();
+                        tokio::spawn(async move {
+                            let _ = pull_names_from_peer(&ep, &st, peer).await;
+                        });
+                    }
+                    _ => {}
+                }
+            }
+        });
+        tasks.push(recv_handle);
+
+        // 3) Başlangıçta ve periyodik olarak eşlerden anti-entropy anlık görüntü eşitle.
+        if !filtered_peers.is_empty() {
+            let sync_ep = endpoint.clone();
+            let sync_store = store.clone();
+            let sync_peers = filtered_peers;
+            let sync_handle = tokio::spawn(async move {
+                let mut ticker = tokio::time::interval(Duration::from_secs(SYNC_INTERVAL_SECS));
+                loop {
+                    ticker.tick().await;
+                    for peer in &sync_peers {
+                        let _ = pull_names_from_peer(&sync_ep, &sync_store, *peer).await;
+                    }
+                }
+            });
+            tasks.push(sync_handle);
+        }
+
+        Ok(Self {
+            endpoint,
+            router,
+            store,
+            tasks,
+        })
     }
 
     pub fn node_id(&self) -> PublicKey {
@@ -554,7 +865,20 @@ impl LucideServiceNode {
         self.endpoint.addr()
     }
 
+    /// Yerel depodaki aktif `@kullanıcıadı` kaydını doğrudan okur (test ve tanı amaçlı).
+    pub fn local_resolve(&self, raw_name: &str) -> Option<NameRecord> {
+        match self.store.handle_name_request(NameRpcRequest::Resolve {
+            name: raw_name.to_string(),
+        }) {
+            NameRpcResponse::Resolved(rec) => rec,
+            _ => None,
+        }
+    }
+
     pub async fn shutdown(self) {
+        for handle in self.tasks {
+            handle.abort();
+        }
         let _ = self.router.shutdown().await;
     }
 }
@@ -688,5 +1012,104 @@ mod tests {
             MailboxRpcResponse::Messages(msgs) => assert!(msgs.is_empty()),
             other => panic!("expected empty mailbox, got {other:?}"),
         }
+    }
+
+    #[test]
+    fn crdt_name_merge_is_commutative_and_order_independent() {
+        let alice = random_signer();
+        let eve = random_signer();
+        let now = now_ms();
+
+        let rec_alice = NameRecord::mint(&alice, "lucide_mesh", 1, now).expect("mint alice");
+        let rec_eve = NameRecord::mint(&eve, "lucide_mesh", 1, now).expect("mint eve");
+
+        // Düğüm A önce Alice sonra Eve alır; Düğüm B önce Eve sonra Alice alır.
+        let store_a = ServiceStore::open(None);
+        store_a.merge_replicated_name(rec_alice.clone());
+        store_a.merge_replicated_name(rec_eve.clone());
+
+        let store_b = ServiceStore::open(None);
+        store_b.merge_replicated_name(rec_eve);
+        store_b.merge_replicated_name(rec_alice);
+
+        let res_a = match store_a.handle_name_request(NameRpcRequest::Resolve {
+            name: "lucide_mesh".to_string(),
+        }) {
+            NameRpcResponse::Resolved(Some(r)) => r,
+            other => panic!("expected resolved on store_a, got {other:?}"),
+        };
+        let res_b = match store_b.handle_name_request(NameRpcRequest::Resolve {
+            name: "lucide_mesh".to_string(),
+        }) {
+            NameRpcResponse::Resolved(Some(r)) => r,
+            other => panic!("expected resolved on store_b, got {other:?}"),
+        };
+
+        assert_eq!(res_a.owner_id, res_b.owner_id);
+        assert_eq!(res_a.signature, res_b.signature);
+    }
+
+    #[tokio::test]
+    async fn service_nodes_replicate_usernames_and_survive_node_shutdown() {
+        let lookup_a = MemoryLookup::new();
+        let lookup_b = MemoryLookup::new();
+
+        let node_a = LucideServiceNode::bind_loopback_with_peers(
+            random_signer(),
+            lookup_a.clone(),
+            Vec::new(),
+            false,
+        )
+        .await
+        .expect("bind node_a");
+        let addr_a = node_a.addr();
+        let id_a = node_a.node_id();
+        lookup_b.set_endpoint_info(addr_a.clone());
+
+        // Alice önce Node A'ya @meshuser kaydeder (Node B henüz açılmadan önce).
+        let alice = random_signer();
+        let record = NameRecord::mint(&alice, "@meshuser", 1, now_ms()).expect("mint");
+        assert!(matches!(
+            node_a
+                .store
+                .handle_name_request(NameRpcRequest::Register(record.clone())),
+            NameRpcResponse::Registered(_)
+        ));
+
+        // Node B, Node A'yı eş olarak verip açılır ve `/lucide/sync/1` + gossip ile çoğaltır.
+        let node_b = LucideServiceNode::bind_loopback_with_peers(
+            random_signer(),
+            lookup_b.clone(),
+            vec![id_a],
+            false,
+        )
+        .await
+        .expect("bind node_b");
+        lookup_a.set_endpoint_info(node_b.addr());
+
+        // Eşitleme tamamlanana kadar kısa bekleme (anti-entropy startup sync).
+        let mut replicated = None;
+        for _ in 0..40 {
+            if let Some(found) = node_b.local_resolve("@meshuser") {
+                replicated = Some(found);
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        assert!(
+            replicated.is_some(),
+            "Node B should replicate @meshuser from Node A"
+        );
+
+        // Node A tamamen kapatılır; @meshuser Node B'de yaşamaya devam eder!
+        node_a.shutdown().await;
+
+        let surviving = node_b
+            .local_resolve("@meshuser")
+            .expect("@meshuser must survive Node A shutdown");
+        assert_eq!(surviving.owner_id, *alice.public().as_bytes());
+        assert!(surviving.verify(now_ms()).is_ok());
+
+        node_b.shutdown().await;
     }
 }

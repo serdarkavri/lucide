@@ -152,6 +152,7 @@ impl Drop for SenderKeySnapshot {
 #[derive(Debug)]
 pub(crate) enum GroupDecryptError {
     MissingSenderKey,
+    #[allow(dead_code)]
     Failed(CoreError),
 }
 
