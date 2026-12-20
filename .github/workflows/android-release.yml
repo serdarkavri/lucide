@@ -36,8 +36,6 @@ jobs:
     outputs:
       release: ${{ steps.apk.outputs.release }}
       tag: ${{ steps.apk.outputs.tag }}
-      title: ${{ steps.apk.outputs.title }}
-      apk_path: ${{ steps.apk.outputs.path }}
     steps:
       - name: Checkout
         uses: actions/checkout@v7
@@ -263,11 +261,11 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ needs.build-apk.outputs.tag }}
-          TITLE: ${{ needs.build-apk.outputs.title }}
-          APK_PATH: ${{ needs.build-apk.outputs.apk_path }}
           NODE_X64: dist/lucide-node-linux-x86_64
           NODE_ARM64: dist/lucide-node-linux-aarch64
         run: |
+          TITLE="Lucide ${TAG}"
+          APK_PATH="dist/lucide-${TAG}.apk"
           chmod +x "$NODE_X64" "$NODE_ARM64"
           ls -lh "$APK_PATH" "$NODE_X64" "$NODE_ARM64"
 
