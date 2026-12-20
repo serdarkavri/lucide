@@ -505,8 +505,20 @@ pub struct LucideServiceNode {
 impl LucideServiceNode {
     /// Gerçek internet/n0 ağı üzerinde kalıcı topluluk servis düğümü başlatır.
     pub async fn bind(data_dir: Option<PathBuf>, secret_key: SecretKey) -> Result<Self, CoreError> {
+        // Termux/Android CLI ortamında JNI Android Context bulunmadığından
+        // `with_system_defaults()` (`ndk-context`) çağrılmadan doğrudan DoH
+        // çözümleyici kullanılır; Linux/VPS/Raspberry Pi'de de sorunsuz çalışır.
+        let resolver = iroh::dns::DnsResolver::builder()
+            .add_nameserver_config(iroh::dns::NameserverConfig::https(
+                "1.1.1.1".parse::<std::net::IpAddr>().expect("static ip"),
+            ))
+            .add_nameserver_config(iroh::dns::NameserverConfig::https(
+                "8.8.8.8".parse::<std::net::IpAddr>().expect("static ip"),
+            ))
+            .build();
         let endpoint = Endpoint::builder(presets::N0)
             .secret_key(secret_key)
+            .dns_resolver(resolver)
             .bind()
             .await
             .map_err(|err| CoreError::Network(format!("service node bind failed: {err}")))?;
