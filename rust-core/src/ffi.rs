@@ -15,6 +15,7 @@ use std::sync::Arc;
 use zeroize::Zeroizing;
 
 use crate::e2ee::{E2eeManager, GroupE2eeInfo};
+use crate::service_node::UsernameRecordInfo;
 use crate::network::{
     core_runtime, parse_topic_invite, ChatEventListener, LucideTransport, TopicInvite,
     TransportMode, BLOB_TIMEOUT, LOOKUP_TIMEOUT, SEND_TIMEOUT,
@@ -333,6 +334,41 @@ impl LucideNode {
     /// Faz 5.2c: Belirli bir grup için yerel Sender Key dönemi ve eş anahtar sayısını döndürür.
     pub fn group_e2ee_info(&self, topic_id: String) -> Result<GroupE2eeInfo, CoreError> {
         self.transport.group_e2ee_info(&topic_id)
+    }
+
+    /// Faz 6.1: Topluluk `lucide-node` servis düğümlerini yapılandırır.
+    pub fn set_service_nodes(&self, nodes: Vec<String>) -> Result<(), CoreError> {
+        self.transport.set_service_nodes(nodes)
+    }
+
+    /// Faz 6.1: Benzersiz `@kullanıcıadı` kaydını PoW + Ed25519 ile tescil eder.
+    pub fn register_username(&self, name: String) -> Result<UsernameRecordInfo, CoreError> {
+        let transport = self.transport.clone();
+        core_runtime()
+            .block_on(async move {
+                tokio::time::timeout(SEND_TIMEOUT, transport.register_username(name)).await
+            })
+            .map_err(|_| CoreError::Network("username registration timed out".to_string()))?
+    }
+
+    /// Faz 6.1: `@kullanıcıadı` kaydını topluluk servis düğümlerinden sorgular ve yerel doğrular.
+    pub fn resolve_username(&self, name: String) -> Result<Option<UsernameRecordInfo>, CoreError> {
+        let transport = self.transport.clone();
+        core_runtime()
+            .block_on(async move {
+                tokio::time::timeout(LOOKUP_TIMEOUT, transport.resolve_username(name)).await
+            })
+            .map_err(|_| CoreError::Network("username resolution timed out".to_string()))?
+    }
+
+    /// Faz 6.1: Çevrimdışı şifreli posta kutusundaki bekleyen mesajları çeker ve çözer.
+    pub fn sync_mailbox(&self) -> Result<u32, CoreError> {
+        let transport = self.transport.clone();
+        core_runtime()
+            .block_on(async move {
+                tokio::time::timeout(SEND_TIMEOUT, transport.sync_mailbox()).await
+            })
+            .map_err(|_| CoreError::Network("mailbox sync timed out".to_string()))?
     }
 
     /// Gracefully closes the QUIC endpoint and stops all transport tasks.

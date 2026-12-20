@@ -81,3 +81,14 @@
 - [x] Sesli not dalga formu ve `/lucide/blobs/1` (BLAKE3 + ChaCha20-Poly1305) şifreli fotoğraf/dosya transferi (Faz 5.2b)
 - [x] Grup E2EE — Sender Keys (simetrik zincir + 1-1 PQ-Hibrit DM anahtar dağıtımı + key rotation) (Faz 5.2c)
 - [ ] Grup Sender Keys → MLS yükseltme yolu
+
+## Faz 6 — Topluluk Servis Düğümü Ağı (`lucide-node`)
+### Faz 6.1 — `/lucide/names/1` + `/lucide/mailbox/1` + `lucide-node` (TAMAMLANDI)
+- [x] Saf Rust bağımsız `lucide-node` servis düğümü ikilisi (sıfır yeni crate, VPS/Raspberry Pi/Termux uyumlu)
+- [x] `/lucide/names/1`: Ed25519 imzalı + BLAKE3 Proof-of-Work anti-squatting benzersiz `@kullanıcıadı` kayıt defteri (1 yıllık yenilenebilir kira, uygulama silinse bile çalınamaz)
+- [x] `/lucide/mailbox/1`: Sıfır-bilgi (zero-knowledge) çevrimdışı şifreli posta kutusu + Ed25519 imzalı `Fetch` + çevrimdışı DM otomatik bırakma
+- [x] UniFFI: `set_service_nodes`, `register_username`, `resolve_username`, `sync_mailbox` + loopback servis düğümü entegrasyon testleri
+### Faz 6.2 — Android Servis Düğümleri, `@kullanıcıadı` Tescil ve Çevrimdışı Senkron Arayüzü (SIRADA)
+- [ ] Ayarlar → Topluluk Servis Düğümleri yönetimi ve benzersiz `@kullanıcıadı` tescil/yenileme kartı
+- [ ] Yeni Sohbet penceresinde `@kullanıcıadı` ile doğrudan kişi bulma ve ekleme
+- [ ] Uygulama açılışında ve ağ değişiminde otomatik `sync_mailbox()` arka plan çekimi

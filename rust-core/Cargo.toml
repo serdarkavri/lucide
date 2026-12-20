@@ -12,6 +12,10 @@ crate-type = ["cdylib", "rlib"]
 name = "uniffi-bindgen"
 path = "src/bin/uniffi-bindgen.rs"
 
+[[bin]]
+name = "lucide-node"
+path = "src/bin/lucide-node.rs"
+
 [dependencies]
 uniffi = { version = "0.33.0", features = ["cli"] }
 thiserror = "2.0.21"

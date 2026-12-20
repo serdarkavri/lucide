@@ -46,6 +46,11 @@ use crate::e2ee::{
     InnerDmPayload, InnerGroupPayload, PreKeyBundle,
 };
 use crate::ffi::CoreError;
+use crate::service_node::{
+    mailbox_fetch_signing_bytes, normalize_username, now_ms, MailboxRpcRequest, MailboxRpcResponse,
+    NameRecord, NameRpcRequest, NameRpcResponse, UsernameRecordInfo, MAILBOX_ALPN,
+    MAILBOX_DEFAULT_TTL_MS, MAX_SERVICE_RPC_BYTES, NAMES_ALPN,
+};
 use crate::identity::{hex_decode, hex_encode};
 
 /// ALPN for 1-1 direct messaging (frozen in `docs/PROTOCOL.md`).
@@ -262,6 +267,8 @@ pub(crate) struct LucideTransport {
     data_dir: Option<PathBuf>,
     /// Test ortamında (`data_dir == None`) şifreli blob belleği.
     ephemeral_blobs: Mutex<HashMap<[u8; 32], Vec<u8>>>,
+    /// Faz 6.1: Kullanıcının bağlandığı topluluk `lucide-node` servis düğümleri.
+    service_nodes: Mutex<Vec<EndpointId>>,
     closed: AtomicBool,
 }
 
@@ -369,6 +376,7 @@ impl LucideTransport {
             e2ee,
             data_dir,
             ephemeral_blobs: Mutex::new(HashMap::new()),
+            service_nodes: Mutex::new(Vec::new()),
             closed: AtomicBool::new(false),
         });
         let router = Router::builder(endpoint)
@@ -444,9 +452,48 @@ impl LucideTransport {
             )));
         }
         let peer_bytes = *peer.as_bytes();
-        let conn = self.endpoint.connect(addr, DM_ALPN).await.map_err(|error| {
-            CoreError::Network(format!("peer unreachable: {error}"))
-        })?;
+        let conn = match self.endpoint.connect(addr, DM_ALPN).await {
+            Ok(c) => c,
+            Err(error) => {
+                // Faz 6.1: Eş çevrimdışıysa ve 1-1 PQ-Hibrit oturum mevcutsa, şifreli
+                // zarfı yapılandırılmış topluluk Servis Düğümlerine (/lucide/mailbox/1) bırak.
+                if self.e2ee.has_session(&peer_bytes) && !self.service_nodes_snapshot().is_empty() {
+                    let msg_id: [u8; 16] = uuid::Uuid::now_v7().into_bytes();
+                    let sender_name = self
+                        .display_name
+                        .lock()
+                        .expect("display_name lock poisoned")
+                        .clone();
+                    let inner = InnerDmPayload::Text {
+                        body: text,
+                        reply_to,
+                        sender_name,
+                    };
+                    let encrypted = self.e2ee.encrypt_dm(&peer_bytes, &inner)?;
+                    let payload_bytes = postcard::to_allocvec(&Payload::EncryptedDm(encrypted))
+                        .map_err(|e| CoreError::Network(format!("payload encode failed: {e}")))?;
+                    let envelope = EnvelopeV1 {
+                        version: WIRE_VERSION,
+                        msg_id,
+                        sender_id: *self.endpoint.id().as_bytes(),
+                        recipient_id: peer_bytes,
+                        timestamp_ms: unix_ms(),
+                        ttl_sec,
+                        padded_payload: pad_payload(&payload_bytes)?,
+                    };
+                    let frame = self.seal_frame(&envelope)?;
+                    if self.deposit_to_mailbox(peer_bytes, msg_id, frame).await? > 0 {
+                        let msg_id_hex = hex_encode(&msg_id);
+                        self.emit(ChatEvent::AckReceived {
+                            msg_id: msg_id_hex.clone(),
+                            delivered: true,
+                        });
+                        return Ok(msg_id_hex);
+                    }
+                }
+                return Err(CoreError::Network(format!("peer unreachable: {error}")));
+            }
+        };
         self.ensure_conn_task(&conn, peer);
 
         let msg_id: [u8; 16] = uuid::Uuid::now_v7().into_bytes();
@@ -1457,6 +1504,334 @@ impl LucideTransport {
             is_channel,
             name: name.to_string(),
         }
+    }
+
+    /// Faz 6.1: Topluluk `lucide-node` servis düğümü kimliklerini günceller.
+    pub(crate) fn set_service_nodes(&self, node_ids: Vec<String>) -> Result<(), CoreError> {
+        let mut parsed = Vec::with_capacity(node_ids.len());
+        for raw in node_ids {
+            let trimmed = raw.trim();
+            if trimmed.is_empty() {
+                continue;
+            }
+            let id = parse_endpoint_id(trimmed)?;
+            if !parsed.contains(&id) {
+                parsed.push(id);
+            }
+        }
+        *self
+            .service_nodes
+            .lock()
+            .expect("service_nodes lock poisoned") = parsed;
+        Ok(())
+    }
+
+    fn service_nodes_snapshot(&self) -> Vec<EndpointId> {
+        self.service_nodes
+            .lock()
+            .expect("service_nodes lock poisoned")
+            .clone()
+    }
+
+    /// Faz 6.1: Benzersiz `@kullanıcıadı` kaydını BLAKE3 PoW + Ed25519 ile üretip
+    /// yapılandırılmış servis düğümlerine tescil eder.
+    pub(crate) async fn register_username(&self, name: String) -> Result<UsernameRecordInfo, CoreError> {
+        let normalized = normalize_username(&name)?;
+        let nodes = self.service_nodes_snapshot();
+        if nodes.is_empty() {
+            return Err(CoreError::InvalidConfig(
+                "Önce Ayarlar'dan en az bir Lucide Servis Düğümü ekleyin".to_string(),
+            ));
+        }
+        let now = now_ms();
+        // Mevcut kaydı kontrol edip sahip bizsek seq+1 ile yenile, başkasıysa reddet.
+        let mut next_seq = 1u64;
+        if let Some(existing) = self.resolve_username_raw(&normalized).await? {
+            if existing.owner_id != *self.endpoint.id().as_bytes() {
+                return Err(CoreError::InvalidConfig(format!(
+                    "@{normalized} başka bir Account ID tarafından alınmış"
+                )));
+            }
+            next_seq = existing.seq.saturating_add(1);
+        }
+        let record = NameRecord::mint(&self.signer, &normalized, next_seq, now)?;
+        let req_bytes = postcard::to_allocvec(&NameRpcRequest::Register(record.clone()))
+            .map_err(|e| CoreError::Network(format!("name rpc encode failed: {e}")))?;
+
+        let mut accepted = 0usize;
+        let mut last_err = None;
+        for node_id in nodes {
+            let Ok(Ok(conn)) = tokio::time::timeout(
+                Duration::from_secs(6),
+                self.endpoint.connect(node_id, NAMES_ALPN),
+            )
+            .await
+            else {
+                last_err = Some("Servis düğümüne bağlanılamadı".to_string());
+                continue;
+            };
+            let Ok((mut send, mut recv)) = conn.open_bi().await else {
+                continue;
+            };
+            if send.write_all(&req_bytes).await.is_err() || send.finish().is_err() {
+                continue;
+            }
+            let Ok(Ok(raw)) =
+                tokio::time::timeout(Duration::from_secs(6), recv.read_to_end(MAX_SERVICE_RPC_BYTES))
+                    .await
+            else {
+                continue;
+            };
+            match postcard::from_bytes::<NameRpcResponse>(&raw) {
+                Ok(NameRpcResponse::Registered(_)) => accepted += 1,
+                Ok(NameRpcResponse::AlreadyTaken { .. }) => {
+                    return Err(CoreError::InvalidConfig(format!(
+                        "@{normalized} başka bir Account ID tarafından alınmış"
+                    )));
+                }
+                Ok(NameRpcResponse::Error(msg)) => last_err = Some(msg),
+                _ => {}
+            }
+        }
+        if accepted == 0 {
+            return Err(CoreError::Network(
+                last_err.unwrap_or_else(|| "Hiçbir servis düğümü kaydı onaylamadı".to_string()),
+            ));
+        }
+        Ok(record.to_info())
+    }
+
+    async fn resolve_username_raw(&self, normalized: &str) -> Result<Option<NameRecord>, CoreError> {
+        let nodes = self.service_nodes_snapshot();
+        if nodes.is_empty() {
+            return Err(CoreError::InvalidConfig(
+                "Önce Ayarlar'dan en az bir Lucide Servis Düğümü ekleyin".to_string(),
+            ));
+        }
+        let req_bytes = postcard::to_allocvec(&NameRpcRequest::Resolve {
+            name: normalized.to_string(),
+        })
+        .map_err(|e| CoreError::Network(format!("name resolve encode failed: {e}")))?;
+
+        let now = now_ms();
+        let mut best: Option<NameRecord> = None;
+        for node_id in nodes {
+            let Ok(Ok(conn)) = tokio::time::timeout(
+                Duration::from_secs(6),
+                self.endpoint.connect(node_id, NAMES_ALPN),
+            )
+            .await
+            else {
+                continue;
+            };
+            let Ok((mut send, mut recv)) = conn.open_bi().await else {
+                continue;
+            };
+            if send.write_all(&req_bytes).await.is_err() || send.finish().is_err() {
+                continue;
+            }
+            let Ok(Ok(raw)) =
+                tokio::time::timeout(Duration::from_secs(6), recv.read_to_end(MAX_SERVICE_RPC_BYTES))
+                    .await
+            else {
+                continue;
+            };
+            if let Ok(NameRpcResponse::Resolved(Some(rec))) =
+                postcard::from_bytes::<NameRpcResponse>(&raw)
+            {
+                if rec.name == normalized && rec.verify(now).is_ok() {
+                    let take = match &best {
+                        None => true,
+                        Some(prev) => rec.owner_id == prev.owner_id && rec.seq > prev.seq,
+                    };
+                    if take {
+                        best = Some(rec);
+                    }
+                }
+            }
+        }
+        Ok(best)
+    }
+
+    /// Faz 6.1: `@kullanıcıadı` kaydını servis düğümlerinden sorgular ve Ed25519 + PoW imzasını yerel doğrular.
+    pub(crate) async fn resolve_username(
+        &self,
+        name: String,
+    ) -> Result<Option<UsernameRecordInfo>, CoreError> {
+        let normalized = normalize_username(&name)?;
+        Ok(self
+            .resolve_username_raw(&normalized)
+            .await?
+            .map(|r| r.to_info()))
+    }
+
+    /// Faz 6.1: Opak şifreli `EnvelopeV1` zarfını yapılandırılmış servis düğümlerinin posta kutusuna bırakır.
+    async fn deposit_to_mailbox(
+        &self,
+        recipient_id: [u8; 32],
+        msg_id: [u8; 16],
+        frame: Vec<u8>,
+    ) -> Result<usize, CoreError> {
+        let nodes = self.service_nodes_snapshot();
+        if nodes.is_empty() {
+            return Ok(0);
+        }
+        let req_bytes = postcard::to_allocvec(&MailboxRpcRequest::Deposit {
+            recipient_id,
+            msg_id,
+            ttl_ms: MAILBOX_DEFAULT_TTL_MS,
+            frame,
+        })
+        .map_err(|e| CoreError::Network(format!("mailbox deposit encode failed: {e}")))?;
+
+        let mut stored = 0usize;
+        for node_id in nodes {
+            let Ok(Ok(conn)) = tokio::time::timeout(
+                Duration::from_secs(6),
+                self.endpoint.connect(node_id, MAILBOX_ALPN),
+            )
+            .await
+            else {
+                continue;
+            };
+            let Ok((mut send, mut recv)) = conn.open_bi().await else {
+                continue;
+            };
+            if send.write_all(&req_bytes).await.is_err() || send.finish().is_err() {
+                continue;
+            }
+            let Ok(Ok(raw)) =
+                tokio::time::timeout(Duration::from_secs(6), recv.read_to_end(MAX_SERVICE_RPC_BYTES))
+                    .await
+            else {
+                continue;
+            };
+            if matches!(
+                postcard::from_bytes::<MailboxRpcResponse>(&raw),
+                Ok(MailboxRpcResponse::Stored)
+            ) {
+                stored += 1;
+            }
+        }
+        Ok(stored)
+    }
+
+    /// Faz 6.1: Yapılandırılmış servis düğümlerinden bu cihaza bırakılan çevrimdışı şifreli
+    /// mesajları Ed25519 imzalı `Fetch` isteğiyle çeker, doğrular, çözer ve UI'a iletir.
+    pub(crate) async fn sync_mailbox(self: &Arc<Self>) -> Result<u32, CoreError> {
+        let nodes = self.service_nodes_snapshot();
+        if nodes.is_empty() {
+            return Ok(0);
+        }
+        let my_id = *self.endpoint.id().as_bytes();
+        let ts = now_ms();
+        let sig = self
+            .signer
+            .sign(&mailbox_fetch_signing_bytes(&my_id, ts))
+            .to_bytes()
+            .to_vec();
+        let req_bytes = postcard::to_allocvec(&MailboxRpcRequest::Fetch {
+            recipient_id: my_id,
+            timestamp_ms: ts,
+            signature: sig,
+        })
+        .map_err(|e| CoreError::Network(format!("mailbox fetch encode failed: {e}")))?;
+
+        let mut delivered = 0u32;
+        let mut seen_ids = HashSet::new();
+        for node_id in nodes {
+            let Ok(Ok(conn)) = tokio::time::timeout(
+                Duration::from_secs(6),
+                self.endpoint.connect(node_id, MAILBOX_ALPN),
+            )
+            .await
+            else {
+                continue;
+            };
+            let Ok((mut send, mut recv)) = conn.open_bi().await else {
+                continue;
+            };
+            if send.write_all(&req_bytes).await.is_err() || send.finish().is_err() {
+                continue;
+            }
+            let Ok(Ok(raw)) =
+                tokio::time::timeout(Duration::from_secs(8), recv.read_to_end(MAX_SERVICE_RPC_BYTES * 8))
+                    .await
+            else {
+                continue;
+            };
+            let Ok(MailboxRpcResponse::Messages(frames)) =
+                postcard::from_bytes::<MailboxRpcResponse>(&raw)
+            else {
+                continue;
+            };
+            for frame in frames {
+                let Ok(envelope) = self.verify_frame(&frame) else {
+                    continue;
+                };
+                if !seen_ids.insert(envelope.msg_id) {
+                    continue;
+                }
+                if let Ok(Payload::EncryptedDm(encrypted)) = decode_payload(&envelope) {
+                    match self.e2ee.decrypt_dm(&envelope.sender_id, &encrypted) {
+                        Ok(InnerDmPayload::Text {
+                            body,
+                            reply_to,
+                            sender_name,
+                        }) => {
+                            self.emit(ChatEvent::MessageReceived {
+                                sender_id: hex_encode(&envelope.sender_id),
+                                sender_name: sanitize_display_name(sender_name),
+                                msg_id: hex_encode(&envelope.msg_id),
+                                text: body,
+                                reply_to: reply_to.map(|id| hex_encode(&id)),
+                                timestamp_ms: envelope.timestamp_ms,
+                                ttl_sec: envelope.ttl_sec,
+                            });
+                            delivered = delivered.saturating_add(1);
+                        }
+                        Ok(InnerDmPayload::ReadReceipt { target_msg_id }) => {
+                            self.emit(ChatEvent::ReadReceived {
+                                sender_id: hex_encode(&envelope.sender_id),
+                                msg_id: hex_encode(&target_msg_id),
+                            });
+                        }
+                        Ok(InnerDmPayload::SenderKeyDistribution {
+                            topic_id,
+                            key_id,
+                            chain_key,
+                            iteration,
+                        }) => {
+                            if self
+                                .e2ee
+                                .store_peer_sender_key(
+                                    topic_id,
+                                    envelope.sender_id,
+                                    key_id,
+                                    chain_key,
+                                    iteration,
+                                )
+                                .is_ok()
+                            {
+                                let topic_state = self
+                                    .topics
+                                    .lock()
+                                    .expect("topics lock poisoned")
+                                    .get(&topic_id)
+                                    .cloned();
+                                if let Some(st) = topic_state {
+                                    if !st.is_channel {
+                                        self.drain_pending_group_messages(&st, envelope.sender_id);
+                                    }
+                                }
+                            }
+                        }
+                        _ => {}
+                    }
+                }
+            }
+        }
+        Ok(delivered)
     }
 
     /// Endpoint'i kapatır ve tüm taşıma görevlerini durdurur.
@@ -2932,5 +3307,142 @@ mod tests {
 
         alice.shutdown().await;
         bob.shutdown().await;
+    }
+
+    /// Faz 6.1: Gerçek yerel `LucideServiceNode` üzerinde benzersiz `@kullanıcıadı`
+    /// tescili + başkasının çalmasının engellenmesi + çevrimdışı şifreli posta kutusu teslimatı.
+    #[tokio::test]
+    async fn service_node_unique_username_and_offline_mailbox_roundtrip() {
+        let mut svc_seed = [0u8; 32];
+        getrandom::fill(&mut svc_seed).expect("svc seed");
+        let service = crate::service_node::LucideServiceNode::bind_loopback(
+            SecretKey::from_bytes(&svc_seed),
+        )
+        .await
+        .expect("service node bind");
+        let svc_id_str = service.node_id().to_string();
+
+        // Alice ve Bob loopback endpoint'leri servis düğümünü tanır.
+        let mnemonic_a = generate_mnemonic();
+        let mat_a = derive_identity_material(&mnemonic_a).expect("mat a");
+        let signer_a = SecretKey::from_bytes(&mat_a.signing_seed);
+        let lookup_a = MemoryLookup::new();
+        let ep_a = Endpoint::builder(presets::Minimal)
+            .secret_key(signer_a.clone())
+            .address_lookup(lookup_a.clone())
+            .bind_addr("127.0.0.1:0")
+            .expect("bind addr")
+            .bind()
+            .await
+            .expect("ep a");
+
+        let mnemonic_b = generate_mnemonic();
+        let mat_b = derive_identity_material(&mnemonic_b).expect("mat b");
+        let signer_b = SecretKey::from_bytes(&mat_b.signing_seed);
+        let lookup_b = MemoryLookup::new();
+        let ep_b = Endpoint::builder(presets::Minimal)
+            .secret_key(signer_b.clone())
+            .address_lookup(lookup_b.clone())
+            .bind_addr("127.0.0.1:0")
+            .expect("bind addr")
+            .bind()
+            .await
+            .expect("ep b");
+
+        lookup_a.set_endpoint_info(service.addr());
+        lookup_a.set_endpoint_info(ep_b.addr());
+        lookup_b.set_endpoint_info(service.addr());
+        lookup_b.set_endpoint_info(ep_a.addr());
+
+        let alice = LucideTransport::from_endpoint(
+            ep_a,
+            signer_a,
+            Arc::new(E2eeManager::new(None, &mat_a).expect("e2ee a")),
+            None,
+            TransportMode::DirectP2p,
+        );
+        let bob = LucideTransport::from_endpoint(
+            ep_b,
+            signer_b,
+            Arc::new(E2eeManager::new(None, &mat_b).expect("e2ee b")),
+            None,
+            TransportMode::DirectP2p,
+        );
+        let bob_events = Arc::new(StdMutex::new(Vec::new()));
+        bob.set_listener(Box::new(RecordingListener(bob_events.clone())));
+
+        alice
+            .set_service_nodes(vec![svc_id_str.clone()])
+            .expect("alice svc");
+        bob.set_service_nodes(vec![svc_id_str]).expect("bob svc");
+
+        // 1. Benzersiz @kullanıcıadı tescili ve çalınma koruması
+        let reg = alice
+            .register_username("@lucide_pro".to_string())
+            .await
+            .expect("alice registers @lucide_pro");
+        assert_eq!(reg.name, "lucide_pro");
+        assert_eq!(reg.owner_id, alice.endpoint_id().to_string());
+
+        // Bob aynı adı alamamalı
+        let hijack = bob.register_username("lucide_pro".to_string()).await;
+        assert!(hijack.is_err(), "bob must not hijack alice's username");
+
+        // Bob adı sorguladığında yerel PoW + Ed25519 doğrulamasıyla Alice'in ID'sini bulmalı
+        let resolved = bob
+            .resolve_username("@LUCIDE_PRO".to_string())
+            .await
+            .expect("resolve")
+            .expect("must exist");
+        assert_eq!(resolved.owner_id, alice.endpoint_id().to_string());
+
+        // 2. Çevrimdışı şifreli posta kutusu: önce 1-1 PQ-Hibrit oturum kur
+        alice
+            .send_text(&bob.endpoint_id().to_string(), "canli-merhaba".to_string(), None, 0)
+            .await
+            .expect("initial online dm");
+
+        // Alice, Bob çevrimdışıymış gibi şifreli zarfı doğrudan posta kutusuna bırakır
+        let bob_bytes = *bob.endpoint_id().as_bytes();
+        let offline_msg_id: [u8; 16] = uuid::Uuid::now_v7().into_bytes();
+        let enc = alice
+            .e2ee
+            .encrypt_dm(
+                &bob_bytes,
+                &InnerDmPayload::Text {
+                    body: "cevrimdisi-gizli-mesaj".to_string(),
+                    reply_to: None,
+                    sender_name: Some("Alice".to_string()),
+                },
+            )
+            .expect("enc offline");
+        let payload_bytes = postcard::to_allocvec(&Payload::EncryptedDm(enc)).expect("encode");
+        let env = EnvelopeV1 {
+            version: WIRE_VERSION,
+            msg_id: offline_msg_id,
+            sender_id: *alice.endpoint_id().as_bytes(),
+            recipient_id: bob_bytes,
+            timestamp_ms: unix_ms(),
+            ttl_sec: 0,
+            padded_payload: pad_payload(&payload_bytes).expect("pad"),
+        };
+        let frame = alice.seal_frame(&env).expect("seal");
+        let stored = alice
+            .deposit_to_mailbox(bob_bytes, offline_msg_id, frame)
+            .await
+            .expect("deposit");
+        assert_eq!(stored, 1);
+
+        // Bob uyandığında sync_mailbox ile Ed25519 imzalı çekim yapar ve mesajı çözer
+        let count = bob.sync_mailbox().await.expect("sync mailbox");
+        assert_eq!(count, 1);
+        let received = bob_events.lock().expect("events").iter().any(|ev| {
+            matches!(ev, ChatEvent::MessageReceived { text, .. } if text == "cevrimdisi-gizli-mesaj")
+        });
+        assert!(received, "bob must decrypt offline mailbox message");
+
+        alice.shutdown().await;
+        bob.shutdown().await;
+        service.shutdown().await;
     }
 }

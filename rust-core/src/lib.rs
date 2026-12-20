@@ -8,6 +8,7 @@ pub mod e2ee;
 pub mod ffi;
 pub mod identity;
 pub mod network;
+pub mod service_node;
 
 pub use ffi::{CoreError, LucideNode, NodeConfig};
 pub use identity::IdentityKeys;
