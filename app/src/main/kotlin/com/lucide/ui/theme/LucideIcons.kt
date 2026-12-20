@@ -315,6 +315,67 @@ object LucideIcons {
             moveTo(12f, 7f); lineTo(12f, 12f); lineTo(7f, 12f)
         }
     }
+
+    val Paperclip: ImageVector by lazy {
+        strokeIcon("Paperclip") {
+            moveTo(21.44f, 11.05f)
+            lineTo(12.25f, 20.24f)
+            arcTo(6f, 6f, 0f, false, true, 3.76f, 11.75f)
+            lineTo(12.95f, 2.56f)
+            arcTo(4f, 4f, 0f, false, true, 18.61f, 8.22f)
+            lineTo(9.41f, 17.41f)
+            arcTo(2f, 2f, 0f, false, true, 6.59f, 14.59f)
+            lineTo(15.07f, 6.1f)
+        }
+    }
+
+    val Mic: ImageVector by lazy {
+        strokeIcon("Mic") {
+            moveTo(12f, 2f)
+            arcTo(3f, 3f, 0f, false, false, 9f, 5f)
+            lineTo(9f, 12f)
+            arcTo(3f, 3f, 0f, false, false, 15f, 12f)
+            lineTo(15f, 5f)
+            arcTo(3f, 3f, 0f, false, false, 12f, 2f)
+            moveTo(19f, 10f)
+            lineTo(19f, 12f)
+            arcTo(7f, 7f, 0f, false, true, 5f, 12f)
+            lineTo(5f, 10f)
+            moveTo(12f, 19f)
+            lineTo(12f, 22f)
+        }
+    }
+
+    val Play: ImageVector by lazy {
+        strokeIcon("Play") {
+            moveTo(6f, 4f)
+            lineTo(20f, 12f)
+            lineTo(6f, 20f)
+            close()
+        }
+    }
+
+    val Pause: ImageVector by lazy {
+        strokeIcon("Pause") {
+            moveTo(6f, 4f); lineTo(10f, 4f); lineTo(10f, 20f); lineTo(6f, 20f); close()
+            moveTo(14f, 4f); lineTo(18f, 4f); lineTo(18f, 20f); lineTo(14f, 20f); close()
+        }
+    }
+
+    val FileText: ImageVector by lazy {
+        strokeIcon("FileText") {
+            moveTo(14f, 2f); lineTo(6f, 2f)
+            arcTo(2f, 2f, 0f, false, false, 4f, 4f)
+            lineTo(4f, 20f)
+            arcTo(2f, 2f, 0f, false, false, 6f, 22f)
+            lineTo(18f, 22f)
+            arcTo(2f, 2f, 0f, false, false, 20f, 20f)
+            lineTo(20f, 8f); close()
+            moveTo(14f, 2f); lineTo(14f, 8f); lineTo(20f, 8f)
+            moveTo(8f, 13f); lineTo(16f, 13f)
+            moveTo(8f, 17f); lineTo(13f, 17f)
+        }
+    }
 }
 
 private fun PathBuilder.circle(cx: Float, cy: Float, r: Float) {

@@ -17,7 +17,7 @@ use zeroize::Zeroizing;
 use crate::e2ee::E2eeManager;
 use crate::network::{
     core_runtime, parse_topic_invite, ChatEventListener, LucideTransport, TopicInvite,
-    TransportMode, LOOKUP_TIMEOUT, SEND_TIMEOUT,
+    TransportMode, BLOB_TIMEOUT, LOOKUP_TIMEOUT, SEND_TIMEOUT,
 };
 
 /// ChaCha20-Poly1305 nonce length in bytes (96-bit random nonce).
@@ -105,6 +105,7 @@ impl LucideNode {
         let transport = core_runtime().block_on(LucideTransport::bind(
             signer,
             e2ee,
+            Some(std::path::PathBuf::from(&config.data_dir)),
             config.transport_mode,
             &config.custom_relays,
         ))?;
@@ -194,6 +195,53 @@ impl LucideNode {
                 .await
             })
             .map_err(|_| CoreError::Network("send timed out; peer may be offline".to_string()))?
+    }
+
+    /// Faz 5.2b: Dosyayı ChaCha20-Poly1305 ile şifreler, BLAKE3 özetini yerel blob deposuna
+    /// kaydeder, anahtar/özeti PQ-Hibrit DM içinden gönderir ve alıcının `/lucide/blobs/1`
+    /// üzerinden indirip `DeliveryAck` dönmesini bekler.
+    #[allow(clippy::too_many_arguments)]
+    pub fn send_blob(
+        &self,
+        peer_id: String,
+        file_path: String,
+        file_name: String,
+        mime: String,
+        duration_ms: u32,
+        waveform: Vec<u8>,
+        caption: String,
+        reply_to: Option<String>,
+        ttl_sec: u32,
+    ) -> Result<String, CoreError> {
+        let reply_to = match reply_to {
+            None => None,
+            Some(hex) => {
+                let bytes = crate::identity::hex_decode::<16>(hex.trim()).ok_or_else(|| {
+                    CoreError::Network(format!("invalid reply_to message id: {hex}"))
+                })?;
+                Some(bytes)
+            }
+        };
+        let transport = self.transport.clone();
+        core_runtime()
+            .block_on(async move {
+                tokio::time::timeout(
+                    BLOB_TIMEOUT,
+                    transport.send_blob(
+                        &peer_id,
+                        &file_path,
+                        file_name,
+                        mime,
+                        duration_ms,
+                        waveform,
+                        caption,
+                        reply_to,
+                        ttl_sec,
+                    ),
+                )
+                .await
+            })
+            .map_err(|_| CoreError::Network("media transfer timed out; peer may be offline".to_string()))?
     }
 
     /// Sends a real P2P read receipt for `msg_id` (32 hex) to `peer_id` (64 hex).

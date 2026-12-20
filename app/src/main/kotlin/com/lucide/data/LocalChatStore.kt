@@ -42,6 +42,12 @@ data class LocalMessage(
     val expiresAtMs: Long? = null,
     val status: MessageStatus = MessageStatus.LOCAL_SAVED,
     val remoteMsgId: String? = null,
+    val attachmentPath: String? = null,
+    val attachmentName: String? = null,
+    val attachmentMime: String? = null,
+    val attachmentSize: Long = 0L,
+    val voiceDurationMs: Int = 0,
+    val voiceWaveform: List<Int> = emptyList(),
 ) {
     fun isExpired(nowMs: Long): Boolean = expiresAtMs != null && expiresAtMs <= nowMs
 }
@@ -191,7 +197,8 @@ class LocalChatStore(private val filesDir: File) {
                     val id = item.optString("id").trim()
                     val chatId = item.optString("chatId").trim()
                     val body = item.optString("body")
-                    if (id.isEmpty() || chatId.isEmpty() || body.isEmpty()) continue
+                    val attachmentPath = item.optString("attachmentPath").takeIf { it.isNotBlank() }
+                    if (id.isEmpty() || chatId.isEmpty() || (body.isEmpty() && attachmentPath == null)) continue
                     val senderId = item.optString("senderId").trim().ifEmpty { LOCAL_SENDER_ID }
                     val status = runCatching {
                         MessageStatus.valueOf(item.optString("status"))
@@ -232,6 +239,18 @@ class LocalChatStore(private val filesDir: File) {
                             expiresAtMs = expiresAtMs,
                             status = status,
                             remoteMsgId = remoteMsgId,
+                            attachmentPath = attachmentPath,
+                            attachmentName = item.optString("attachmentName").takeIf { it.isNotBlank() },
+                            attachmentMime = item.optString("attachmentMime").takeIf { it.isNotBlank() },
+                            attachmentSize = item.optLong("attachmentSize", 0L).coerceAtLeast(0L),
+                            voiceDurationMs = item.optInt("voiceDurationMs", 0).coerceAtLeast(0),
+                            voiceWaveform = buildList {
+                                item.optJSONArray("voiceWaveform")?.let { arr ->
+                                    for (i in 0 until arr.length()) {
+                                        add(arr.optInt(i, 25).coerceIn(0, 100))
+                                    }
+                                }
+                            },
                         )
                     )
                 }
@@ -321,6 +340,14 @@ class LocalChatStore(private val filesDir: File) {
                                 message.expiresAtMs?.let { put("expiresAtMs", it) }
                                 put("status", message.status.name)
                                 message.remoteMsgId?.let { put("remoteMsgId", it) }
+                                message.attachmentPath?.let { put("attachmentPath", it) }
+                                message.attachmentName?.let { put("attachmentName", it) }
+                                message.attachmentMime?.let { put("attachmentMime", it) }
+                                if (message.attachmentSize > 0L) put("attachmentSize", message.attachmentSize)
+                                if (message.voiceDurationMs > 0) put("voiceDurationMs", message.voiceDurationMs)
+                                if (message.voiceWaveform.isNotEmpty()) {
+                                    put("voiceWaveform", JSONArray().apply { message.voiceWaveform.forEach { put(it) } })
+                                }
                             }
                         )
                     }
@@ -414,8 +441,16 @@ class LocalChatStore(private val filesDir: File) {
             val byChat = messages.groupBy { it.chatId }
             return chats.map { chat ->
                 val last = byChat[chat.id]?.maxByOrNull { it.timestampMs }
+                val preview = when {
+                    last == null -> null
+                    last.body.isNotBlank() -> last.body
+                    last.attachmentMime?.startsWith("image/", ignoreCase = true) == true -> "📷 Fotoğraf"
+                    last.attachmentMime?.startsWith("audio/", ignoreCase = true) == true -> "🎤 Sesli not"
+                    last.attachmentPath != null -> "📎 ${last.attachmentName ?: "Dosya"}"
+                    else -> null
+                }
                 chat.copy(
-                    lastMessage = last?.body,
+                    lastMessage = preview,
                     lastMessageAt = last?.timestampMs,
                 )
             }

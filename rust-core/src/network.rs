@@ -21,9 +21,15 @@
 //!   `P2PForegroundService` burayı tetikler).
 
 use std::collections::{HashMap, HashSet};
+use std::fs;
+use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
+
+use chacha20poly1305::aead::{Aead, KeyInit};
+use chacha20poly1305::{ChaCha20Poly1305, Nonce};
+use zeroize::Zeroizing;
 
 use bytes::Bytes;
 use futures_lite::StreamExt;
@@ -43,6 +49,12 @@ use crate::identity::{hex_decode, hex_encode};
 pub(crate) const DM_ALPN: &[u8] = b"/lucide/dm/1";
 /// ALPN for group/channel broadcast (`iroh-gossip`, frozen in `docs/PROTOCOL.md`).
 pub(crate) const GOSSIP_ALPN: &[u8] = b"/lucide/gossip/1";
+/// ALPN for BLAKE3 content-addressed encrypted media & voice-note transfers (Faz 5.2b).
+pub(crate) const BLOBS_ALPN: &[u8] = b"/lucide/blobs/1";
+/// Maximum encrypted media/file attachment size (16 MiB).
+const MAX_BLOB_SIZE: usize = 16 * 1024 * 1024;
+/// Timeout for end-to-end encrypted blob upload + peer pull + DeliveryAck.
+pub(crate) const BLOB_TIMEOUT: Duration = Duration::from_secs(60);
 /// Wire format version implemented by this module.
 const WIRE_VERSION: u8 = 1;
 /// Fixed padding buckets in bytes (`docs/PROTOCOL.md` §3).
@@ -81,6 +93,22 @@ pub enum ChatEvent {
         sender_name: Option<String>,
         msg_id: String,
         text: String,
+        reply_to: Option<String>,
+        timestamp_ms: u64,
+        ttl_sec: u32,
+    },
+    /// Faz 5.2b: `/lucide/blobs/1` üzerinden BLAKE3 doğrulanmış ve çözülmüş medya/sesli not alındı.
+    BlobMessageReceived {
+        sender_id: String,
+        sender_name: Option<String>,
+        msg_id: String,
+        file_path: String,
+        file_name: String,
+        mime: String,
+        size_bytes: u64,
+        duration_ms: u32,
+        waveform: Vec<u8>,
+        caption: String,
         reply_to: Option<String>,
         timestamp_ms: u64,
         ttl_sec: u32,
@@ -212,6 +240,10 @@ pub(crate) struct LucideTransport {
     display_name: Mutex<Option<String>>,
     /// Faz 4.2: PQ-Hibrit (ML-KEM-768 + X25519) + Double Ratchet E2EE yöneticisi.
     e2ee: Arc<E2eeManager>,
+    /// Faz 5.2b: Şifreli blob deposu ve indirilen medya kök dizini.
+    data_dir: Option<PathBuf>,
+    /// Test ortamında (`data_dir == None`) şifreli blob belleği.
+    ephemeral_blobs: Mutex<HashMap<[u8; 32], Vec<u8>>>,
     closed: AtomicBool,
 }
 
@@ -246,6 +278,7 @@ impl LucideTransport {
     pub(crate) async fn bind(
         signer: SecretKey,
         e2ee: Arc<E2eeManager>,
+        data_dir: Option<PathBuf>,
         mode: TransportMode,
         custom_relays: &[String],
     ) -> Result<Arc<Self>, CoreError> {
@@ -281,7 +314,7 @@ impl LucideTransport {
             .bind()
             .await
             .map_err(|error| CoreError::Network(format!("endpoint bind failed: {error}")))?;
-        Ok(Self::from_endpoint(endpoint, signer, e2ee, mode))
+        Ok(Self::from_endpoint(endpoint, signer, e2ee, data_dir, mode))
     }
 
     /// Önceden bağlanmış bir endpoint üzerinden taşıma katmanını kurar
@@ -294,6 +327,7 @@ impl LucideTransport {
         endpoint: Endpoint,
         signer: SecretKey,
         e2ee: Arc<E2eeManager>,
+        data_dir: Option<PathBuf>,
         mode: TransportMode,
     ) -> Arc<Self> {
         // Gossip aktörü kendi bağlantılarını açar; DM çerçeveleri 16 KiB kova +
@@ -315,11 +349,14 @@ impl LucideTransport {
             topics: Mutex::new(HashMap::new()),
             display_name: Mutex::new(None),
             e2ee,
+            data_dir,
+            ephemeral_blobs: Mutex::new(HashMap::new()),
             closed: AtomicBool::new(false),
         });
         let router = Router::builder(endpoint)
             .accept(DM_ALPN, Arc::new(DmProtocolHandler(transport.clone())))
             .accept(GOSSIP_ALPN, gossip)
+            .accept(BLOBS_ALPN, Arc::new(BlobProtocolHandler(transport.clone())))
             .spawn();
         *transport.router.lock().expect("router lock poisoned") = Some(router);
         let watcher = transport.clone();
@@ -457,6 +494,281 @@ impl LucideTransport {
             }
             _ => Err(CoreError::Network("unexpected reply to message".to_string())),
         }
+    }
+
+    /// Faz 5.2b: Dosyayı ChaCha20-Poly1305 ile şifreleyip BLAKE3 adresiyle kaydeder,
+    /// anahtarı PQ-Hibrit DM içinden gönderir ve alıcının `/lucide/blobs/1` çekimini + ACK'ini bekler.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) async fn send_blob(
+        self: &Arc<Self>,
+        peer_id: &str,
+        file_path: &str,
+        file_name: String,
+        mime: String,
+        duration_ms: u32,
+        waveform: Vec<u8>,
+        caption: String,
+        reply_to: Option<[u8; 16]>,
+        ttl_sec: u32,
+    ) -> Result<String, CoreError> {
+        let peer = parse_endpoint_id(peer_id)?;
+        self.send_blob_to(
+            EndpointAddr::new(peer),
+            peer,
+            file_path,
+            file_name,
+            mime,
+            duration_ms,
+            waveform,
+            caption,
+            reply_to,
+            ttl_sec,
+        )
+        .await
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    async fn send_blob_to(
+        self: &Arc<Self>,
+        addr: EndpointAddr,
+        peer: EndpointId,
+        file_path: &str,
+        file_name: String,
+        mime: String,
+        duration_ms: u32,
+        waveform: Vec<u8>,
+        caption: String,
+        reply_to: Option<[u8; 16]>,
+        ttl_sec: u32,
+    ) -> Result<String, CoreError> {
+        if self.closed.load(Ordering::Acquire) {
+            return Err(CoreError::Network("transport is closed".to_string()));
+        }
+        if peer == self.endpoint.id() {
+            return Err(CoreError::Network(
+                "cannot send media to your own account id".to_string(),
+            ));
+        }
+        let plaintext = Zeroizing::new(
+            fs::read(file_path)
+                .map_err(|error| CoreError::InvalidConfig(format!("cannot read file: {error}")))?,
+        );
+        if plaintext.is_empty() {
+            return Err(CoreError::InvalidConfig("file is empty".to_string()));
+        }
+        if plaintext.len() > MAX_BLOB_SIZE {
+            return Err(CoreError::InvalidConfig(format!(
+                "file exceeds maximum size of {} MB",
+                MAX_BLOB_SIZE / (1024 * 1024)
+            )));
+        }
+        let size_bytes = plaintext.len() as u64;
+        let mut blob_key = Zeroizing::new([0u8; 32]);
+        let mut blob_nonce = [0u8; 12];
+        getrandom::fill(blob_key.as_mut())
+            .map_err(|error| CoreError::Crypto(format!("blob key rng failed: {error}")))?;
+        getrandom::fill(&mut blob_nonce)
+            .map_err(|error| CoreError::Crypto(format!("blob nonce rng failed: {error}")))?;
+        let cipher = ChaCha20Poly1305::new_from_slice(&blob_key[..])
+            .map_err(|_| CoreError::Crypto("blob cipher init failed".to_string()))?;
+        let ciphertext = cipher
+            .encrypt(&Nonce::from(blob_nonce), plaintext.as_slice())
+            .map_err(|_| CoreError::Crypto("blob encryption failed".to_string()))?;
+        let blob_hash = *blake3::hash(&ciphertext).as_bytes();
+        self.store_encrypted_blob(&blob_hash, &ciphertext)?;
+
+        let peer_bytes = *peer.as_bytes();
+        let conn = self.endpoint.connect(addr, DM_ALPN).await.map_err(|error| {
+            CoreError::Network(format!("peer unreachable: {error}"))
+        })?;
+        self.ensure_conn_task(&conn, peer);
+
+        if !self.e2ee.has_session(&peer_bytes) {
+            let bundle = self.fetch_prekey_bundle_on_conn(&conn, peer).await?;
+            self.e2ee.ensure_outbound_session(peer_bytes, bundle)?;
+        }
+
+        let msg_id: [u8; 16] = uuid::Uuid::now_v7().into_bytes();
+        let sender_name = self
+            .display_name
+            .lock()
+            .expect("display_name lock poisoned")
+            .clone();
+        let safe_name = sanitize_file_name(&file_name);
+        let safe_mime = if mime.trim().is_empty() {
+            "application/octet-stream".to_string()
+        } else {
+            mime.trim().chars().take(128).collect()
+        };
+        let safe_waveform: Vec<u8> = waveform.into_iter().take(48).collect();
+        let inner = InnerDmPayload::Attachment {
+            blob_hash,
+            blob_key: *blob_key,
+            blob_nonce,
+            size_bytes,
+            mime: safe_mime,
+            file_name: safe_name,
+            duration_ms,
+            waveform: safe_waveform,
+            caption: caption.chars().take(2000).collect(),
+            reply_to,
+            sender_name,
+        };
+        let encrypted = self.e2ee.encrypt_dm(&peer_bytes, &inner)?;
+        let payload_bytes = postcard::to_allocvec(&Payload::EncryptedDm(encrypted))
+            .map_err(|error| CoreError::Network(format!("blob meta encode failed: {error}")))?;
+        let envelope = EnvelopeV1 {
+            version: WIRE_VERSION,
+            msg_id,
+            sender_id: *self.endpoint.id().as_bytes(),
+            recipient_id: peer_bytes,
+            timestamp_ms: unix_ms(),
+            ttl_sec,
+            padded_payload: pad_payload(&payload_bytes)?,
+        };
+        let frame = self.seal_frame(&envelope)?;
+        let (mut send, mut recv) = conn
+            .open_bi()
+            .await
+            .map_err(|error| CoreError::Network(format!("stream open failed: {error}")))?;
+        send.write_all(&frame)
+            .await
+            .map_err(|error| CoreError::Network(format!("blob meta send failed: {error}")))?;
+        send.finish()
+            .map_err(|error| CoreError::Network(format!("stream finish failed: {error}")))?;
+
+        let ack_frame = recv
+            .read_to_end(MAX_FRAME)
+            .await
+            .map_err(|error| CoreError::Network(format!("delivery ack failed: {error}")))?;
+        let ack_envelope = self.verify_frame(&ack_frame)?;
+        if ack_envelope.sender_id != peer_bytes {
+            return Err(CoreError::Network("ack sender mismatch".to_string()));
+        }
+        match decode_payload(&ack_envelope)? {
+            Payload::DeliveryAck { target_msg_id } if target_msg_id == msg_id => {
+                let msg_id_hex = hex_encode(&msg_id);
+                self.emit(ChatEvent::AckReceived {
+                    msg_id: msg_id_hex.clone(),
+                    delivered: true,
+                });
+                Ok(msg_id_hex)
+            }
+            _ => Err(CoreError::Network("unexpected reply to media message".to_string())),
+        }
+    }
+
+    fn store_encrypted_blob(&self, hash: &[u8; 32], ciphertext: &[u8]) -> Result<(), CoreError> {
+        if let Some(dir) = &self.data_dir {
+            let blobs_dir = dir.join("blobs");
+            fs::create_dir_all(&blobs_dir)
+                .map_err(|error| CoreError::Network(format!("blob dir error: {error}")))?;
+            let path = blobs_dir.join(format!("{}.bin", hex_encode(hash)));
+            let tmp = blobs_dir.join(format!("{}.bin.tmp", hex_encode(hash)));
+            fs::write(&tmp, ciphertext)
+                .map_err(|error| CoreError::Network(format!("blob write error: {error}")))?;
+            fs::rename(&tmp, &path)
+                .map_err(|error| CoreError::Network(format!("blob rename error: {error}")))?;
+        } else {
+            self.ephemeral_blobs
+                .lock()
+                .expect("blobs lock poisoned")
+                .insert(*hash, ciphertext.to_vec());
+        }
+        Ok(())
+    }
+
+    fn load_encrypted_blob(&self, hash: &[u8; 32]) -> Option<Vec<u8>> {
+        if let Some(dir) = &self.data_dir {
+            let path = dir.join("blobs").join(format!("{}.bin", hex_encode(hash)));
+            fs::read(path).ok()
+        } else {
+            self.ephemeral_blobs
+                .lock()
+                .expect("blobs lock poisoned")
+                .get(hash)
+                .cloned()
+        }
+    }
+
+    async fn fetch_and_decrypt_blob(
+        self: &Arc<Self>,
+        remote: EndpointId,
+        msg_id: &[u8; 16],
+        blob_hash: &[u8; 32],
+        blob_key: &[u8; 32],
+        blob_nonce: &[u8; 12],
+        file_name: &str,
+    ) -> Result<String, CoreError> {
+        let conn = self
+            .endpoint
+            .connect(EndpointAddr::new(remote), BLOBS_ALPN)
+            .await
+            .map_err(|error| CoreError::Network(format!("blob connect failed: {error}")))?;
+        let (mut send, mut recv) = conn
+            .open_bi()
+            .await
+            .map_err(|error| CoreError::Network(format!("blob stream failed: {error}")))?;
+        send.write_all(blob_hash)
+            .await
+            .map_err(|error| CoreError::Network(format!("blob request failed: {error}")))?;
+        send.finish()
+            .map_err(|error| CoreError::Network(format!("blob req finish failed: {error}")))?;
+
+        let mut len_buf = [0u8; 4];
+        recv.read_exact(&mut len_buf)
+            .await
+            .map_err(|error| CoreError::Network(format!("blob header read failed: {error}")))?;
+        let expected_len = u32::from_be_bytes(len_buf) as usize;
+        if expected_len == 0 || expected_len > MAX_BLOB_SIZE + 64 {
+            return Err(CoreError::Network("invalid blob length".to_string()));
+        }
+        let ciphertext = recv
+            .read_to_end(MAX_BLOB_SIZE + 64)
+            .await
+            .map_err(|error| CoreError::Network(format!("blob download failed: {error}")))?;
+        if ciphertext.len() != expected_len {
+            return Err(CoreError::Network("truncated blob payload".to_string()));
+        }
+        if blake3::hash(&ciphertext).as_bytes() != blob_hash {
+            return Err(CoreError::Crypto("BLAKE3 blob integrity check failed".to_string()));
+        }
+        let cipher = ChaCha20Poly1305::new_from_slice(blob_key)
+            .map_err(|_| CoreError::Crypto("blob decrypt cipher init failed".to_string()))?;
+        let plaintext = Zeroizing::new(
+            cipher
+                .decrypt(&Nonce::from(*blob_nonce), ciphertext.as_slice())
+                .map_err(|_| CoreError::Crypto("blob decryption authentication failed".to_string()))?,
+        );
+        let media_dir = self
+            .data_dir
+            .as_ref()
+            .map(|d| d.join("media"))
+            .unwrap_or_else(|| std::env::temp_dir().join("lucide_media"));
+        fs::create_dir_all(&media_dir)
+            .map_err(|error| CoreError::Network(format!("media dir error: {error}")))?;
+        let out_name = format!("{}_{}", hex_encode(msg_id), sanitize_file_name(file_name));
+        let out_path = media_dir.join(out_name);
+        fs::write(&out_path, plaintext.as_slice())
+            .map_err(|error| CoreError::Network(format!("media write error: {error}")))?;
+        Ok(out_path.to_string_lossy().to_string())
+    }
+
+    async fn handle_blob_stream(self: Arc<Self>, mut send: SendStream, mut recv: RecvStream) {
+        let mut hash = [0u8; 32];
+        if recv.read_exact(&mut hash).await.is_err() {
+            return;
+        }
+        let Some(ciphertext) = self.load_encrypted_blob(&hash) else {
+            let _ = send.write_all(&0u32.to_be_bytes()).await;
+            let _ = send.finish();
+            return;
+        };
+        let len = ciphertext.len() as u32;
+        if send.write_all(&len.to_be_bytes()).await.is_ok() {
+            let _ = send.write_all(&ciphertext).await;
+        }
+        let _ = send.finish();
     }
 
     /// Alıcı mesajı ekranda gördüğünde göndericiye `ReadReceipt` yollar.
@@ -1113,6 +1425,56 @@ impl LucideTransport {
                         });
                         let _ = send.finish();
                     }
+                    Ok(InnerDmPayload::Attachment {
+                        blob_hash,
+                        blob_key,
+                        blob_nonce,
+                        size_bytes,
+                        mime,
+                        file_name,
+                        duration_ms,
+                        waveform,
+                        caption,
+                        reply_to,
+                        sender_name,
+                    }) => {
+                        match self
+                            .fetch_and_decrypt_blob(
+                                remote,
+                                &envelope.msg_id,
+                                &blob_hash,
+                                &blob_key,
+                                &blob_nonce,
+                                &file_name,
+                            )
+                            .await
+                        {
+                            Ok(file_path) => {
+                                self.emit(ChatEvent::BlobMessageReceived {
+                                    sender_id: hex_encode(&envelope.sender_id),
+                                    sender_name: sanitize_display_name(sender_name),
+                                    msg_id: hex_encode(&envelope.msg_id),
+                                    file_path,
+                                    file_name,
+                                    mime,
+                                    size_bytes,
+                                    duration_ms,
+                                    waveform,
+                                    caption,
+                                    reply_to: reply_to.map(|r| hex_encode(&r)),
+                                    timestamp_ms: envelope.timestamp_ms,
+                                    ttl_sec: envelope.ttl_sec,
+                                });
+                                self.send_delivery_ack(&envelope, send).await;
+                            }
+                            Err(error) => {
+                                self.emit(ChatEvent::Error {
+                                    message: format!("Blob fetch failed: {error}"),
+                                });
+                                let _ = send.finish();
+                            }
+                        }
+                    }
                     Err(error) => {
                         self.emit(ChatEvent::Error {
                             message: format!("E2EE decryption failed: {error}"),
@@ -1132,7 +1494,7 @@ impl LucideTransport {
         body: String,
         reply_to: Option<[u8; 16]>,
         sender_name: Option<String>,
-        mut send: SendStream,
+        send: SendStream,
     ) {
         self.emit(ChatEvent::MessageReceived {
             sender_id: hex_encode(&envelope.sender_id),
@@ -1143,6 +1505,10 @@ impl LucideTransport {
             timestamp_ms: envelope.timestamp_ms,
             ttl_sec: envelope.ttl_sec,
         });
+        self.send_delivery_ack(envelope, send).await;
+    }
+
+    async fn send_delivery_ack(&self, envelope: &EnvelopeV1, mut send: SendStream) {
         let ack = EnvelopeV1 {
             version: WIRE_VERSION,
             msg_id: uuid::Uuid::now_v7().into_bytes(),
@@ -1263,6 +1629,49 @@ impl ProtocolHandler for DmProtocolHandler {
 }
 
 /// Görünen adı temizler (`@` önekini atar, kontrol karakterlerini siler, en fazla 24 karakter).
+/// Faz 5.2b: `/lucide/blobs/1` QUIC protokol işleyicisi (BLAKE3 şifreli blob sunumu).
+struct BlobProtocolHandler(Arc<LucideTransport>);
+
+impl std::fmt::Debug for BlobProtocolHandler {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("BlobProtocolHandler")
+    }
+}
+
+impl ProtocolHandler for BlobProtocolHandler {
+    async fn accept(&self, connection: Connection) -> Result<(), AcceptError> {
+        let transport = self.0.clone();
+        self.0.spawn(async move {
+            while let Ok((send, recv)) = connection.accept_bi().await {
+                let me = transport.clone();
+                transport.spawn(async move { me.handle_blob_stream(send, recv).await });
+            }
+        });
+        Ok(())
+    }
+}
+
+fn sanitize_file_name(raw: &str) -> String {
+    let cleaned: String = raw
+        .trim()
+        .chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_') {
+                c
+            } else {
+                '_'
+            }
+        })
+        .take(64)
+        .collect();
+    let cleaned = cleaned.trim_matches('.');
+    if cleaned.is_empty() {
+        "file.bin".to_string()
+    } else {
+        cleaned.to_string()
+    }
+}
+
 fn sanitize_display_name(raw: Option<String>) -> Option<String> {
     let raw = raw?;
     let trimmed = raw.trim().trim_start_matches('@').trim();
@@ -1451,7 +1860,7 @@ mod tests {
             .await
             .expect("endpoint bind");
         let e2ee = Arc::new(E2eeManager::new(None, &material).expect("e2ee manager"));
-        let transport = LucideTransport::from_endpoint(endpoint, signer, e2ee, TransportMode::DirectP2p);
+        let transport = LucideTransport::from_endpoint(endpoint, signer, e2ee, None, TransportMode::DirectP2p);
         let events = Arc::new(StdMutex::new(Vec::new()));
         transport.set_listener(Box::new(RecordingListener(events.clone())));
         (transport, events)
@@ -1495,8 +1904,8 @@ mod tests {
 
         let e2ee_a = Arc::new(E2eeManager::new(None, &material_a).expect("e2ee a"));
         let e2ee_b = Arc::new(E2eeManager::new(None, &material_b).expect("e2ee b"));
-        let alice = LucideTransport::from_endpoint(endpoint_a, signer_a, e2ee_a, TransportMode::DirectP2p);
-        let bob = LucideTransport::from_endpoint(endpoint_b, signer_b, e2ee_b, TransportMode::DirectP2p);
+        let alice = LucideTransport::from_endpoint(endpoint_a, signer_a, e2ee_a, None, TransportMode::DirectP2p);
+        let bob = LucideTransport::from_endpoint(endpoint_b, signer_b, e2ee_b, None, TransportMode::DirectP2p);
         let alice_events = Arc::new(StdMutex::new(Vec::new()));
         let bob_events = Arc::new(StdMutex::new(Vec::new()));
         alice.set_listener(Box::new(RecordingListener(alice_events.clone())));
@@ -1929,6 +2338,75 @@ mod tests {
         let parsed = parse_topic_invite(&invite.invite_code).expect("parses");
         assert_eq!(parsed, invite);
         alice.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn two_nodes_exchange_encrypted_blob_and_ack_on_loopback() {
+        let (alice, alice_events, bob, bob_events) = test_topic_pair().await;
+        let tmp_file = std::env::temp_dir().join(format!("lucide_blob_src_{}.m4a", uuid::Uuid::now_v7()));
+        let sample_bytes = b"lucide-pq-e2ee-voice-note-payload-0123456789".to_vec();
+        std::fs::write(&tmp_file, &sample_bytes).expect("write sample");
+
+        let msg_id = timeout(
+            Duration::from_secs(10),
+            alice.send_blob_to(
+                bob.endpoint.addr(),
+                bob.endpoint_id(),
+                &tmp_file.to_string_lossy(),
+                "sesli_not.m4a".to_string(),
+                "audio/mp4".to_string(),
+                4200,
+                vec![20, 55, 80, 40, 90, 30],
+                "Sesli not testi".to_string(),
+                None,
+                0,
+            ),
+        )
+        .await
+        .expect("send_blob timeout")
+        .expect("send_blob ok");
+
+        let mut received_path: Option<String> = None;
+        for _ in 0..40 {
+            {
+                let guard = bob_events.lock().expect("bob events");
+                for event in guard.iter() {
+                    if let ChatEvent::BlobMessageReceived {
+                        msg_id: got_id,
+                        file_path,
+                        duration_ms,
+                        waveform,
+                        caption,
+                        ..
+                    } = event
+                    {
+                        if got_id == &msg_id {
+                            assert_eq!(*duration_ms, 4200);
+                            assert_eq!(waveform, &vec![20, 55, 80, 40, 90, 30]);
+                            assert_eq!(caption, "Sesli not testi");
+                            received_path = Some(file_path.clone());
+                        }
+                    }
+                }
+            }
+            if received_path.is_some() {
+                break;
+            }
+            sleep(Duration::from_millis(50)).await;
+        }
+        let path = received_path.expect("bob must receive BlobMessageReceived");
+        let decrypted = std::fs::read(&path).expect("read decrypted media");
+        assert_eq!(decrypted, sample_bytes);
+
+        let acked = alice_events.lock().expect("alice events").iter().any(|ev| {
+            matches!(ev, ChatEvent::AckReceived { msg_id: id, delivered: true } if id == &msg_id)
+        });
+        assert!(acked, "alice must receive DeliveryAck for blob");
+
+        let _ = std::fs::remove_file(&tmp_file);
+        let _ = std::fs::remove_file(&path);
+        alice.shutdown().await;
+        bob.shutdown().await;
     }
 
     #[test]

@@ -130,6 +130,9 @@ class MainActivity : ComponentActivity() {
                                 onRetryQueued = { viewModel.retryQueuedForChat(chat.id) },
                                 onBack = viewModel::closeChat,
                                 onSend = { body, replyToId -> viewModel.sendMessage(chat.id, body, replyToId) },
+                                onSendAttachment = { path, name, mime, size, dur, wave, caption, replyToId ->
+                                    viewModel.sendAttachment(chat.id, path, name, mime, size, dur, wave, caption, replyToId)
+                                },
                                 onTogglePin = viewModel::togglePin,
                                 onToggleReaction = viewModel::toggleReaction,
                                 onSetTtl = { ttlSec -> viewModel.setChatTtl(chat.id, ttlSec) },

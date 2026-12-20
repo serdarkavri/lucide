@@ -1,7 +1,12 @@
 package com.lucide.ui.screens
 
+import android.Manifest
+import android.content.pm.PackageManager
 import android.widget.Toast
 import androidx.activity.compose.BackHandler
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.core.content.ContextCompat
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
@@ -66,12 +71,20 @@ import com.lucide.data.ChatKind
 import com.lucide.data.LocalChatStore
 import com.lucide.data.LocalMessage
 import com.lucide.data.MessageStatus
+import com.lucide.ui.components.FileAttachmentRow
+import com.lucide.ui.components.ImageAttachmentCard
 import com.lucide.ui.components.QrCodeDialog
+import com.lucide.ui.components.VoiceNotePlayerRow
+import com.lucide.ui.components.VoiceNoteRecorderBar
+import com.lucide.ui.components.copyUriToMediaCache
 import com.lucide.ui.theme.LucideIcons
 import com.lucide.ui.theme.LucidePalette
 import com.lucide.viewmodel.SafetyNumberState
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import java.io.File
 import java.text.SimpleDateFormat
 import java.util.Calendar
 import java.util.Date
@@ -106,6 +119,16 @@ fun ChatScreen(
     onRetryQueued: () -> Unit = {},
     onBack: () -> Unit,
     onSend: (String, String?) -> Unit,
+    onSendAttachment: (
+        filePath: String,
+        fileName: String,
+        mime: String,
+        sizeBytes: Long,
+        durationMs: Int,
+        waveform: List<Int>,
+        caption: String,
+        replyToId: String?,
+    ) -> Unit = { _, _, _, _, _, _, _, _ -> },
     onTogglePin: (String) -> Unit,
     onToggleReaction: (String, String) -> Unit,
     onSetTtl: (Int) -> Unit,
@@ -128,6 +151,47 @@ fun ChatScreen(
     var actionTarget by remember(chat.id) { mutableStateOf<LocalMessage?>(null) }
     var ttlMenuOpen by remember(chat.id) { mutableStateOf(false) }
     var inviteQrVisible by remember(chat.id) { mutableStateOf(false) }
+    var voiceRecording by remember(chat.id) { mutableStateOf(false) }
+    val mediaDir = remember(context) { File(context.filesDir, "media") }
+    val canAttachMedia = chat.kind == ChatKind.CONTACT || chat.kind == ChatKind.SAVED
+
+    val filePickerLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument(),
+    ) { uri ->
+        if (uri == null) return@rememberLauncherForActivityResult
+        scope.launch {
+            val picked = withContext(Dispatchers.IO) {
+                copyUriToMediaCache(context, uri, mediaDir)
+            }
+            if (picked == null) {
+                Toast.makeText(context, "Dosya okunamadı veya 16 MB sınırını aşıyor", Toast.LENGTH_SHORT).show()
+            } else {
+                val replyToId = replyTarget?.id
+                onSendAttachment(
+                    picked.filePath,
+                    picked.fileName,
+                    picked.mime,
+                    picked.sizeBytes,
+                    0,
+                    emptyList(),
+                    input.trim(),
+                    replyToId,
+                )
+                input = ""
+                replyTarget = null
+            }
+        }
+    }
+
+    val micPermissionLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestPermission(),
+    ) { granted ->
+        if (granted) {
+            voiceRecording = true
+        } else {
+            Toast.makeText(context, "Sesli not için mikrofon izni gerekli", Toast.LENGTH_SHORT).show()
+        }
+    }
 
     // Suresi dolan mesajlari sohbet acikken de otomatik temizle (ViewModel yalniz degisince yazar).
     LaunchedEffect(chat.id) {
@@ -501,6 +565,27 @@ fun ChatScreen(
                             fontWeight = FontWeight.Medium,
                         )
                     }
+                } else if (voiceRecording && canAttachMedia) {
+                    VoiceNoteRecorderBar(
+                        context = context,
+                        mediaDir = mediaDir,
+                        onCancel = { voiceRecording = false },
+                        onComplete = { path, durationMs, waveform ->
+                            voiceRecording = false
+                            val replyToId = replyTarget?.id
+                            onSendAttachment(
+                                path,
+                                "sesli_not.m4a",
+                                "audio/mp4",
+                                File(path).length(),
+                                durationMs,
+                                waveform,
+                                "",
+                                replyToId,
+                            )
+                            replyTarget = null
+                        },
+                    )
                 } else {
                     Row(
                         modifier = Modifier
@@ -508,6 +593,19 @@ fun ChatScreen(
                             .padding(horizontal = 10.dp, vertical = 8.dp),
                         verticalAlignment = Alignment.Bottom,
                     ) {
+                    if (canAttachMedia) {
+                        IconButton(
+                            onClick = { filePickerLauncher.launch(arrayOf("*/*")) },
+                            modifier = Modifier.size(44.dp),
+                        ) {
+                            Icon(
+                                imageVector = LucideIcons.Paperclip,
+                                contentDescription = "Fotoğraf veya dosya ekle",
+                                tint = LucidePalette.TextSecondary,
+                                modifier = Modifier.size(20.dp),
+                            )
+                        }
+                    }
                     OutlinedTextField(
                         value = input,
                         onValueChange = { input = it },
@@ -537,25 +635,53 @@ fun ChatScreen(
                     )
                     Spacer(Modifier.width(8.dp))
                     val canSend = input.isNotBlank()
-                    Box(
-                        modifier = Modifier
-                            .size(46.dp)
-                            .clip(CircleShape)
-                            .background(if (canSend) LucidePalette.Accent else LucidePalette.SurfaceVariant)
-                            .clickable(enabled = canSend) {
-                                val replyToId = replyTarget?.id
-                                onSend(input.trim(), replyToId)
-                                input = ""
-                                replyTarget = null
-                            },
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        Icon(
-                            imageVector = LucideIcons.Send,
-                            contentDescription = "Gönder",
-                            tint = if (canSend) LucidePalette.OnAccent else LucidePalette.TextSecondary,
-                            modifier = Modifier.size(20.dp),
-                        )
+                    if (canSend || !canAttachMedia) {
+                        Box(
+                            modifier = Modifier
+                                .size(46.dp)
+                                .clip(CircleShape)
+                                .background(if (canSend) LucidePalette.Accent else LucidePalette.SurfaceVariant)
+                                .clickable(enabled = canSend) {
+                                    val replyToId = replyTarget?.id
+                                    onSend(input.trim(), replyToId)
+                                    input = ""
+                                    replyTarget = null
+                                },
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Icon(
+                                imageVector = LucideIcons.Send,
+                                contentDescription = "Gönder",
+                                tint = if (canSend) LucidePalette.OnAccent else LucidePalette.TextSecondary,
+                                modifier = Modifier.size(20.dp),
+                            )
+                        }
+                    } else {
+                        Box(
+                            modifier = Modifier
+                                .size(46.dp)
+                                .clip(CircleShape)
+                                .background(LucidePalette.SurfaceVariant)
+                                .clickable {
+                                    val granted = ContextCompat.checkSelfPermission(
+                                        context,
+                                        Manifest.permission.RECORD_AUDIO,
+                                    ) == PackageManager.PERMISSION_GRANTED
+                                    if (granted) {
+                                        voiceRecording = true
+                                    } else {
+                                        micPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
+                                    }
+                                },
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Icon(
+                                imageVector = LucideIcons.Mic,
+                                contentDescription = "Sesli not kaydet",
+                                tint = LucidePalette.Accent,
+                                modifier = Modifier.size(20.dp),
+                            )
+                        }
                     }
                 }
                 }
@@ -806,12 +932,38 @@ private fun MessageBubble(
                         }
                         Spacer(Modifier.height(6.dp))
                     }
-                    Text(
-                        text = message.body,
-                        color = LucidePalette.TextPrimary,
-                        fontSize = 14.sp,
-                        lineHeight = 20.sp,
-                    )
+                    val attPath = message.attachmentPath
+                    if (attPath != null) {
+                        val attMime = message.attachmentMime.orEmpty()
+                        val attName = message.attachmentName ?: "dosya"
+                        when {
+                            attMime.startsWith("image/", ignoreCase = true) -> {
+                                ImageAttachmentCard(filePath = attPath, fileName = attName)
+                            }
+                            attMime.startsWith("audio/", ignoreCase = true) -> {
+                                VoiceNotePlayerRow(
+                                    filePath = attPath,
+                                    durationMs = message.voiceDurationMs,
+                                    waveform = message.voiceWaveform,
+                                    outgoing = outgoing,
+                                )
+                            }
+                            else -> {
+                                FileAttachmentRow(fileName = attName, sizeBytes = message.attachmentSize)
+                            }
+                        }
+                        if (message.body.isNotBlank()) {
+                            Spacer(Modifier.height(6.dp))
+                        }
+                    }
+                    if (message.body.isNotBlank()) {
+                        Text(
+                            text = message.body,
+                            color = LucidePalette.TextPrimary,
+                            fontSize = 14.sp,
+                            lineHeight = 20.sp,
+                        )
+                    }
                     Spacer(Modifier.height(4.dp))
                     Row(
                         modifier = Modifier.align(Alignment.End),

@@ -89,6 +89,20 @@ pub(crate) enum InnerDmPayload {
     ReadReceipt {
         target_msg_id: [u8; 16],
     },
+    /// Faz 5.2b: `/lucide/blobs/1` üzerinden aktarılan şifreli fotoğraf/dosya/sesli not üstverisi.
+    Attachment {
+        blob_hash: [u8; 32],
+        blob_key: [u8; 32],
+        blob_nonce: [u8; 12],
+        size_bytes: u64,
+        mime: String,
+        file_name: String,
+        duration_ms: u32,
+        waveform: Vec<u8>,
+        caption: String,
+        reply_to: Option<[u8; 16]>,
+        sender_name: Option<String>,
+    },
 }
 
 /// Sıra dışı paketler için saklanan tek kullanımlık mesaj anahtarı.

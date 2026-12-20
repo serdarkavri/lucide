@@ -348,6 +348,65 @@ class AppViewModel(private val application: Application) : ViewModel() {
                 // Es canli mesaj gonderdigine gore cevrimici; bekleyen kuyrugu hemen dene.
                 retryQueuedForChat(chat.id)
             }
+            is ChatEvent.BlobMessageReceived -> {
+                if (remoteMsgIds.containsKey(event.msgId)) return
+                val current = _uiState.value
+                val existing = current.chats.firstOrNull {
+                    it.kind == ChatKind.CONTACT && it.accountId == event.senderId
+                }
+                val chat = existing ?: buildChat(ChatKind.CONTACT, event.senderId)
+                val chats = if (existing != null) {
+                    current.chats
+                } else {
+                    current.chats + chat
+                }
+                val localId = UUID.randomUUID().toString()
+                remoteMsgIds[event.msgId] = localId
+                localToRemoteMsgIds[localId] = event.msgId
+                val replyToLocal = event.replyTo?.let { remoteMsgIds[it] }
+                val ttlSec = event.ttlSec.toInt().coerceAtLeast(0)
+                val ts = event.timestampMs.toLong().takeIf { it > 0L } ?: System.currentTimeMillis()
+                val waveform = event.waveform.map { (it.toInt() and 0xFF).coerceIn(0, 100) }
+                val incoming = LocalMessage(
+                    id = localId,
+                    chatId = chat.id,
+                    senderId = event.senderId,
+                    body = event.caption,
+                    timestampMs = ts,
+                    replyToId = replyToLocal,
+                    ttlSec = ttlSec,
+                    expiresAtMs = if (ttlSec > 0) ts + ttlSec * 1000L else null,
+                    status = MessageStatus.DELIVERED,
+                    remoteMsgId = event.msgId,
+                    attachmentPath = event.filePath,
+                    attachmentName = event.fileName,
+                    attachmentMime = event.mime,
+                    attachmentSize = event.sizeBytes.toLong().coerceAtLeast(0L),
+                    voiceDurationMs = event.durationMs.toInt().coerceAtLeast(0),
+                    voiceWaveform = waveform,
+                )
+                val updatedPeerNames = mergePeerName(current.peerNames, event.senderId, event.senderName)
+                val ownId = (current.core as? CoreStatus.Ready)?.accountId
+                val relabeledChats = relabelContactChats(
+                    chats = chats,
+                    peerNames = updatedPeerNames,
+                    ownAccountId = ownId,
+                    ownDisplayName = current.displayName.ifBlank { null },
+                )
+                val messages = current.messages + incoming
+                val refreshed = LocalChatStore.refreshChatPreviews(relabeledChats, messages)
+                _uiState.update {
+                    it.copy(
+                        chats = refreshed,
+                        messages = messages,
+                        peerNames = updatedPeerNames,
+                    )
+                }
+                persistCurrent()
+                if (_uiState.value.activeChatId == chat.id) {
+                    sendReadReceiptAsync(event.senderId, event.msgId)
+                }
+            }
             is ChatEvent.TopicMessageReceived -> {
                 if (remoteMsgIds.containsKey(event.msgId)) return
                 val current = _uiState.value
@@ -1051,6 +1110,55 @@ class AppViewModel(private val application: Application) : ViewModel() {
         dispatchMessage(chat, message)
     }
 
+    /** Faz 5.2b: Fotograf, dosya veya sesli notu yerel kaydedip `/lucide/blobs/1` ile gonderir. */
+    fun sendAttachment(
+        chatId: String,
+        filePath: String,
+        fileName: String,
+        mime: String,
+        sizeBytes: Long,
+        durationMs: Int = 0,
+        waveform: List<Int> = emptyList(),
+        caption: String = "",
+        replyToId: String? = null,
+    ) {
+        val current = _uiState.value
+        val chat = current.chats.firstOrNull { it.id == chatId } ?: return
+        if (chat.kind == ChatKind.GROUP || chat.kind == ChatKind.CHANNEL) {
+            _uiState.update {
+                it.copy(sendError = "Medya ve sesli not aktarımı şu an 1-1 PQ-E2EE sohbetlerde desteklenir.")
+            }
+            return
+        }
+        val now = System.currentTimeMillis()
+        val ttlSec = chat.ttlSec
+        val validReplyToId = replyToId?.takeIf { targetId ->
+            current.messages.any { it.id == targetId && it.chatId == chatId }
+        }
+        val message = LocalMessage(
+            id = UUID.randomUUID().toString(),
+            chatId = chatId,
+            senderId = currentSenderId(),
+            body = caption.trim(),
+            timestampMs = now,
+            replyToId = validReplyToId,
+            ttlSec = ttlSec,
+            expiresAtMs = if (ttlSec > 0) now + ttlSec * 1000L else null,
+            status = if (chat.kind == ChatKind.SAVED) MessageStatus.LOCAL_SAVED else MessageStatus.QUEUED,
+            attachmentPath = filePath,
+            attachmentName = fileName,
+            attachmentMime = mime,
+            attachmentSize = sizeBytes,
+            voiceDurationMs = durationMs,
+            voiceWaveform = waveform,
+        )
+        val messages = current.messages + message
+        val chats = LocalChatStore.refreshChatPreviews(current.chats, messages)
+        _uiState.update { it.copy(messages = messages, chats = chats, sendError = null) }
+        persistCurrent()
+        dispatchMessage(chat, message)
+    }
+
     /** Kuyrukta bekleyen tek bir giden mesaji yeniden gondermeyi dener. */
     fun retryMessage(messageId: String) {
         val current = _uiState.value
@@ -1094,7 +1202,21 @@ class AppViewModel(private val application: Application) : ViewModel() {
                             runCatching {
                                 val active = synchronized(nodeLock) { node }
                                     ?: throw IllegalStateException("Core hazır değil")
-                                active.sendText(peerId, message.body, remoteReplyTo, message.ttlSec.toUInt())
+                                if (message.attachmentPath != null) {
+                                    active.sendBlob(
+                                        peerId = peerId,
+                                        filePath = message.attachmentPath,
+                                        fileName = message.attachmentName ?: "dosya.bin",
+                                        mime = message.attachmentMime ?: "application/octet-stream",
+                                        durationMs = message.voiceDurationMs.toUInt(),
+                                        waveform = message.voiceWaveform.map { it.coerceIn(0, 100).toByte() }.toByteArray(),
+                                        caption = message.body,
+                                        replyTo = remoteReplyTo,
+                                        ttlSec = message.ttlSec.toUInt(),
+                                    )
+                                } else {
+                                    active.sendText(peerId, message.body, remoteReplyTo, message.ttlSec.toUInt())
+                                }
                             }
                         }
                         outcome.onSuccess { remoteId ->
