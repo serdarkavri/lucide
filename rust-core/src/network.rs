@@ -75,6 +75,7 @@ pub enum ChatEvent {
     /// Doğrulanmış bir P2P metin mesajı alındı.
     MessageReceived {
         sender_id: String,
+        sender_name: Option<String>,
         msg_id: String,
         text: String,
         reply_to: Option<String>,
@@ -86,6 +87,7 @@ pub enum ChatEvent {
         topic_id: String,
         msg_id: String,
         sender_id: String,
+        sender_name: Option<String>,
         body: String,
         reply_to: Option<String>,
         timestamp_ms: u64,
@@ -139,6 +141,12 @@ enum Payload {
     ReadReceipt {
         target_msg_id: [u8; 16],
     },
+    /// Geriye dönük uyumlu profilli metin yükü (Ed25519 imzalı zarf içinde taşınır).
+    TextWithProfile {
+        body: String,
+        reply_to: Option<[u8; 16]>,
+        sender_name: Option<String>,
+    },
 }
 
 /// Grup/Kanal daveti (Faz 5.1): `lucide-topic://...` kodunun çözümlenmiş hali.
@@ -185,6 +193,8 @@ pub(crate) struct LucideTransport {
     gossip: Gossip,
     /// Aktif topic'ler: topic_id -> canlı durum.
     topics: Mutex<HashMap<[u8; 32], Arc<TopicState>>>,
+    /// Yerel görünen ad (imzalı zarf içinde karşıya taşınır; sunucu yok).
+    display_name: Mutex<Option<String>>,
     closed: AtomicBool,
 }
 
@@ -280,6 +290,7 @@ impl LucideTransport {
             router: Mutex::new(None),
             gossip: gossip.clone(),
             topics: Mutex::new(HashMap::new()),
+            display_name: Mutex::new(None),
             closed: AtomicBool::new(false),
         });
         let router = Router::builder(endpoint)
@@ -295,6 +306,16 @@ impl LucideTransport {
     /// Canlı olay dinleyicisini kurar (Kotlin `ChatEventListener`).
     /// Kurulum anında mevcut relay durumunu `PeerStatusChanged` ile anında
     /// bildirir; sonraki değişimler relay izleme görevinden gelir.
+    /// Sunucusuz görünen adı (en fazla 24 karakter) ayarlar; boşsa temizler.
+    pub(crate) fn set_display_name(&self, name: Option<String>) -> Result<(), CoreError> {
+        let sanitized = sanitize_display_name(name);
+        *self
+            .display_name
+            .lock()
+            .expect("display_name lock poisoned") = sanitized;
+        Ok(())
+    }
+
     pub(crate) fn set_listener(&self, listener: Box<dyn ChatEventListener>) {
         self.refresh_relay_snapshot();
         let snapshot = self.relay.lock().expect("relay lock poisoned").clone();
@@ -344,11 +365,24 @@ impl LucideTransport {
             )));
         }
         let msg_id: [u8; 16] = uuid::Uuid::now_v7().into_bytes();
-        let payload_bytes = postcard::to_allocvec(&Payload::Text {
-            body: text,
-            reply_to,
-        })
-        .map_err(|error| CoreError::Network(format!("payload encode failed: {error}")))?;
+        let sender_name = self
+            .display_name
+            .lock()
+            .expect("display_name lock poisoned")
+            .clone();
+        let payload = match sender_name {
+            Some(name) => Payload::TextWithProfile {
+                body: text,
+                reply_to,
+                sender_name: Some(name),
+            },
+            None => Payload::Text {
+                body: text,
+                reply_to,
+            },
+        };
+        let payload_bytes = postcard::to_allocvec(&payload)
+            .map_err(|error| CoreError::Network(format!("payload encode failed: {error}")))?;
         let envelope = EnvelopeV1 {
             version: WIRE_VERSION,
             msg_id,
@@ -571,11 +605,24 @@ impl LucideTransport {
             )));
         }
         let msg_id: [u8; 16] = uuid::Uuid::now_v7().into_bytes();
-        let payload_bytes = postcard::to_allocvec(&Payload::Text {
-            body: text,
-            reply_to,
-        })
-        .map_err(|error| CoreError::Network(format!("payload encode failed: {error}")))?;
+        let sender_name = self
+            .display_name
+            .lock()
+            .expect("display_name lock poisoned")
+            .clone();
+        let payload = match sender_name {
+            Some(name) => Payload::TextWithProfile {
+                body: text,
+                reply_to,
+                sender_name: Some(name),
+            },
+            None => Payload::Text {
+                body: text,
+                reply_to,
+            },
+        };
+        let payload_bytes = postcard::to_allocvec(&payload)
+            .map_err(|error| CoreError::Network(format!("payload encode failed: {error}")))?;
         let envelope = EnvelopeV1 {
             version: WIRE_VERSION,
             msg_id,
@@ -620,6 +667,23 @@ impl LucideTransport {
                         topic_id: hex_encode(&state.topic_id),
                         msg_id: hex_encode(&envelope.msg_id),
                         sender_id: hex_encode(&envelope.sender_id),
+                        sender_name: None,
+                        body,
+                        reply_to: reply_to.map(|reply| hex_encode(&reply)),
+                        timestamp_ms: envelope.timestamp_ms,
+                        ttl_sec: envelope.ttl_sec,
+                    });
+                }
+                Ok(Payload::TextWithProfile {
+                    body,
+                    reply_to,
+                    sender_name,
+                }) => {
+                    self.emit(ChatEvent::TopicMessageReceived {
+                        topic_id: hex_encode(&state.topic_id),
+                        msg_id: hex_encode(&envelope.msg_id),
+                        sender_id: hex_encode(&envelope.sender_id),
+                        sender_name: sanitize_display_name(sender_name),
                         body,
                         reply_to: reply_to.map(|reply| hex_encode(&reply)),
                         timestamp_ms: envelope.timestamp_ms,
@@ -769,35 +833,22 @@ impl LucideTransport {
         }
         match decode_payload(&envelope) {
             Ok(Payload::Text { body, reply_to }) => {
-                self.emit(ChatEvent::MessageReceived {
-                    sender_id: hex_encode(&envelope.sender_id),
-                    msg_id: hex_encode(&envelope.msg_id),
-                    text: body,
-                    reply_to: reply_to.map(|reply| hex_encode(&reply)),
-                    timestamp_ms: envelope.timestamp_ms,
-                    ttl_sec: envelope.ttl_sec,
-                });
-                let ack = EnvelopeV1 {
-                    version: WIRE_VERSION,
-                    msg_id: uuid::Uuid::now_v7().into_bytes(),
-                    sender_id: *self.endpoint.id().as_bytes(),
-                    recipient_id: envelope.sender_id,
-                    timestamp_ms: unix_ms(),
-                    ttl_sec: 0,
-                    padded_payload: match postcard::to_allocvec(&Payload::DeliveryAck {
-                        target_msg_id: envelope.msg_id,
-                    }) {
-                        Ok(bytes) => match pad_payload(&bytes) {
-                            Ok(padded) => padded,
-                            Err(_) => return,
-                        },
-                        Err(_) => return,
-                    },
-                };
-                if let Ok(frame) = self.seal_frame(&ack) {
-                    let _ = send.write_all(&frame).await;
-                    let _ = send.finish();
-                }
+                self.emit_dm_and_ack(&envelope, body, reply_to, None, send)
+                    .await;
+            }
+            Ok(Payload::TextWithProfile {
+                body,
+                reply_to,
+                sender_name,
+            }) => {
+                self.emit_dm_and_ack(
+                    &envelope,
+                    body,
+                    reply_to,
+                    sanitize_display_name(sender_name),
+                    send,
+                )
+                .await;
             }
             Ok(Payload::DeliveryAck { target_msg_id }) => {
                 self.emit(ChatEvent::AckReceived {
@@ -813,6 +864,47 @@ impl LucideTransport {
                 let _ = send.finish();
             }
             Err(_) => {}
+        }
+    }
+
+    /// Doğrulanmış gelen DM metnini olay olarak iletir ve aynı akıştan `DeliveryAck` döner.
+    async fn emit_dm_and_ack(
+        &self,
+        envelope: &EnvelopeV1,
+        body: String,
+        reply_to: Option<[u8; 16]>,
+        sender_name: Option<String>,
+        mut send: SendStream,
+    ) {
+        self.emit(ChatEvent::MessageReceived {
+            sender_id: hex_encode(&envelope.sender_id),
+            sender_name,
+            msg_id: hex_encode(&envelope.msg_id),
+            text: body,
+            reply_to: reply_to.map(|reply| hex_encode(&reply)),
+            timestamp_ms: envelope.timestamp_ms,
+            ttl_sec: envelope.ttl_sec,
+        });
+        let ack = EnvelopeV1 {
+            version: WIRE_VERSION,
+            msg_id: uuid::Uuid::now_v7().into_bytes(),
+            sender_id: *self.endpoint.id().as_bytes(),
+            recipient_id: envelope.sender_id,
+            timestamp_ms: unix_ms(),
+            ttl_sec: 0,
+            padded_payload: match postcard::to_allocvec(&Payload::DeliveryAck {
+                target_msg_id: envelope.msg_id,
+            }) {
+                Ok(bytes) => match pad_payload(&bytes) {
+                    Ok(padded) => padded,
+                    Err(_) => return,
+                },
+                Err(_) => return,
+            },
+        };
+        if let Ok(frame) = self.seal_frame(&ack) {
+            let _ = send.write_all(&frame).await;
+            let _ = send.finish();
         }
     }
 
@@ -909,6 +1001,23 @@ impl ProtocolHandler for DmProtocolHandler {
         let task = transport.clone();
         transport.spawn(async move { task.handle_conn(connection, remote).await });
         Ok(())
+    }
+}
+
+/// Görünen adı temizler (`@` önekini atar, kontrol karakterlerini siler, en fazla 24 karakter).
+fn sanitize_display_name(raw: Option<String>) -> Option<String> {
+    let raw = raw?;
+    let trimmed = raw.trim().trim_start_matches('@').trim();
+    let cleaned: String = trimmed
+        .chars()
+        .filter(|ch| !ch.is_control())
+        .take(24)
+        .collect();
+    let cleaned = cleaned.trim().to_string();
+    if cleaned.is_empty() {
+        None
+    } else {
+        Some(cleaned)
     }
 }
 
@@ -1230,6 +1339,7 @@ mod tests {
                 reply_to,
                 timestamp_ms,
                 ttl_sec,
+                ..
             } => {
                 assert_eq!(*sender_id, alice.endpoint.id().to_string());
                 assert_eq!(received_id, &msg_id);
@@ -1445,6 +1555,7 @@ mod tests {
                 reply_to,
                 timestamp_ms,
                 ttl_sec,
+                ..
             } => {
                 assert_eq!(*topic_id, invite.topic_id);
                 assert_eq!(*sender_id, alice.endpoint_id().to_string());

@@ -22,7 +22,10 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Surface
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -69,11 +72,22 @@ fun SettingsScreen(
     onRetryCore: () -> Unit,
     secureScreenEnabled: Boolean,
     onToggleSecureScreen: (Boolean) -> Unit,
+    displayName: String = "",
+    onSaveDisplayName: (String) -> Unit = {},
 ) {
     BackHandler(onBack = onBack)
     val context = LocalContext.current
     var copied by remember { mutableStateOf(false) }
+    var nameInput by remember(displayName) { mutableStateOf(displayName) }
+    var nameSaved by remember { mutableStateOf(false) }
     val ready = core as? CoreStatus.Ready
+
+    LaunchedEffect(nameSaved) {
+        if (nameSaved) {
+            delay(1800)
+            nameSaved = false
+        }
+    }
 
     LaunchedEffect(copied) {
         if (copied) {
@@ -221,6 +235,99 @@ fun SettingsScreen(
                                 TextButton(onClick = onRetryCore) {
                                     Text(text = "Tekrar Dene", color = LucidePalette.Accent)
                                 }
+                            }
+                        }
+                    }
+                }
+
+                Spacer(Modifier.height(14.dp))
+
+                Surface(
+                    modifier = Modifier.fillMaxWidth(),
+                    color = LucidePalette.Surface,
+                    shape = RoundedCornerShape(18.dp),
+                    border = BorderStroke(1.dp, LucidePalette.Outline),
+                ) {
+                    Column(modifier = Modifier.padding(18.dp)) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Text(
+                                text = "KULLANICI ADI",
+                                color = LucidePalette.TextSecondary,
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                letterSpacing = 1.2.sp,
+                                modifier = Modifier.weight(1f),
+                            )
+                            val preview = nameInput.trim().removePrefix("@").trim()
+                            if (preview.isNotEmpty()) {
+                                Text(
+                                    text = "@$preview",
+                                    color = LucidePalette.Accent,
+                                    fontSize = 12.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                )
+                            }
+                        }
+                        Spacer(Modifier.height(6.dp))
+                        Text(
+                            text = "Sunucusuzdur; Ed25519 imzalı mesajlarla taşınır. Aynı adda başka biri varsa otomatik #4hane eklenir.",
+                            color = LucidePalette.TextSecondary,
+                            fontSize = 12.sp,
+                            lineHeight = 17.sp,
+                        )
+                        Spacer(Modifier.height(10.dp))
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            OutlinedTextField(
+                                value = nameInput,
+                                onValueChange = { if (it.length <= 24) nameInput = it },
+                                modifier = Modifier.weight(1f),
+                                singleLine = true,
+                                prefix = {
+                                    Text(
+                                        text = "@",
+                                        color = LucidePalette.Accent,
+                                        fontSize = 14.sp,
+                                        fontWeight = FontWeight.SemiBold,
+                                    )
+                                },
+                                placeholder = {
+                                    Text(
+                                        text = "adınız (isteğe bağlı)",
+                                        color = LucidePalette.TextSecondary,
+                                        fontSize = 13.sp,
+                                    )
+                                },
+                                shape = RoundedCornerShape(12.dp),
+                                textStyle = TextStyle(
+                                    color = LucidePalette.TextPrimary,
+                                    fontSize = 14.sp,
+                                ),
+                                colors = OutlinedTextFieldDefaults.colors(
+                                    focusedTextColor = LucidePalette.TextPrimary,
+                                    unfocusedTextColor = LucidePalette.TextPrimary,
+                                    cursorColor = LucidePalette.Accent,
+                                    focusedBorderColor = LucidePalette.Accent,
+                                    unfocusedBorderColor = LucidePalette.Outline,
+                                    focusedContainerColor = LucidePalette.Background,
+                                    unfocusedContainerColor = LucidePalette.Background,
+                                ),
+                            )
+                            Spacer(Modifier.width(8.dp))
+                            TextButton(
+                                onClick = {
+                                    onSaveDisplayName(nameInput)
+                                    nameSaved = true
+                                },
+                            ) {
+                                Text(
+                                    text = if (nameSaved) "Kaydedildi" else "Kaydet",
+                                    color = LucidePalette.Accent,
+                                    fontSize = 13.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                )
                             }
                         }
                     }

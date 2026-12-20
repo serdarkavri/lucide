@@ -97,15 +97,28 @@ class MainActivity : ComponentActivity() {
                         onRetryCore = viewModel::retryCore,
                         secureScreenEnabled = state.secureScreenEnabled,
                         onToggleSecureScreen = viewModel::setSecureScreenEnabled,
+                        displayName = state.displayName,
+                        onSaveDisplayName = viewModel::updateDisplayName,
                     )
                     state.activeChatId != null -> {
                         val chat = state.chats.firstOrNull { it.id == state.activeChatId }
                         if (chat != null) {
                             val ownSenderId = (state.core as? CoreStatus.Ready)?.accountId
                                 ?: LocalChatStore.LOCAL_SENDER_ID
-                            val senderLabels = state.chats
-                                .filter { it.accountId != null && it.id != LocalChatStore.SAVED_CHAT_ID }
-                                .associate { it.accountId!! to it.title }
+                            val knownIds = buildSet {
+                                addAll(state.peerNames.keys)
+                                state.chats.mapNotNullTo(this) {
+                                    if (it.id != LocalChatStore.SAVED_CHAT_ID) it.accountId else null
+                                }
+                            }
+                            val senderLabels = knownIds.associateWith { id ->
+                                LocalChatStore.resolvePeerLabel(
+                                    accountId = id,
+                                    peerNames = state.peerNames,
+                                    ownAccountId = ownSenderId,
+                                    ownDisplayName = state.displayName.ifBlank { null },
+                                )
+                            }
                             ChatScreen(
                                 chat = chat,
                                 messages = state.messages.filter { it.chatId == chat.id },

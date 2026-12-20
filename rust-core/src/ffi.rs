@@ -130,6 +130,11 @@ impl LucideNode {
         self.transport.set_listener(listener);
     }
 
+    /// Sets the local zero-server display name carried inside Ed25519-signed messages.
+    pub fn set_display_name(&self, name: Option<String>) -> Result<(), CoreError> {
+        self.transport.set_display_name(name)
+    }
+
     /// Opens a live QUIC connection to `peer_id` (64 hex Account ID), sends the
     /// padded + Ed25519-signed text envelope and waits for `DeliveryAck`.
     /// Returns the 32-hex message id on success. If the peer is offline this

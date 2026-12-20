@@ -68,6 +68,8 @@ data class LocalState(
     val onboardingSeen: Boolean = false,
     val chats: List<Chat> = emptyList(),
     val messages: List<LocalMessage> = emptyList(),
+    val displayName: String? = null,
+    val peerNames: Map<String, String> = emptyMap(),
 )
 
 /**
@@ -234,10 +236,24 @@ class LocalChatStore(private val filesDir: File) {
                     )
                 }
             }
+            val displayName = root.optString(KEY_DISPLAY_NAME).trim().ifEmpty { null }
+            val peerNames = LinkedHashMap<String, String>()
+            root.optJSONObject(KEY_PEER_NAMES)?.let { peersObj ->
+                val keys = peersObj.keys()
+                while (keys.hasNext()) {
+                    val peerId = keys.next()
+                    val peerName = peersObj.optString(peerId).trim()
+                    if (peerId.isNotBlank() && peerName.isNotBlank()) {
+                        peerNames[peerId] = peerName
+                    }
+                }
+            }
             LocalState(
                 onboardingSeen = root.optBoolean(KEY_ONBOARDING_SEEN, false),
                 chats = chats,
                 messages = messages,
+                displayName = displayName,
+                peerNames = peerNames,
             )
         } catch (_: Exception) {
             LocalState()
@@ -249,6 +265,15 @@ class LocalChatStore(private val filesDir: File) {
         val (stateFile, tempFile) = targetFiles(accountScope)
         val root = JSONObject().apply {
             put(KEY_ONBOARDING_SEEN, state.onboardingSeen)
+            state.displayName?.takeIf { it.isNotBlank() }?.let { put(KEY_DISPLAY_NAME, it) }
+            if (state.peerNames.isNotEmpty()) {
+                put(
+                    KEY_PEER_NAMES,
+                    JSONObject().apply {
+                        state.peerNames.forEach { (peerId, peerName) -> put(peerId, peerName) }
+                    },
+                )
+            }
             put(
                 KEY_CHATS,
                 JSONArray().apply {
@@ -331,6 +356,31 @@ class LocalChatStore(private val filesDir: File) {
         private const val KEY_ONBOARDING_SEEN = "onboardingSeen"
         private const val KEY_CHATS = "chats"
         private const val KEY_MESSAGES = "messages"
+        private const val KEY_DISPLAY_NAME = "displayName"
+        private const val KEY_PEER_NAMES = "peerNames"
+
+        /**
+         * Sunucusuz gorunen ad cozumleyici: tekilse `@ad`, baska bir Account ID
+         * ayni adi kullaniyorsa `@ad#4hane` dondurur; ad yoksa kisa Account ID.
+         */
+        fun resolvePeerLabel(
+            accountId: String,
+            peerNames: Map<String, String>,
+            ownAccountId: String? = null,
+            ownDisplayName: String? = null,
+        ): String {
+            val allNames = LinkedHashMap<String, String>(peerNames)
+            if (!ownAccountId.isNullOrBlank() && !ownDisplayName.isNullOrBlank()) {
+                allNames[ownAccountId] = ownDisplayName
+            }
+            val rawName = allNames[accountId]?.trim()?.removePrefix("@")?.trim()
+            if (rawName.isNullOrEmpty()) return shortAccountId(accountId)
+            val hasConflict = allNames.any { (otherId, otherName) ->
+                otherId != accountId &&
+                    otherName.trim().removePrefix("@").trim().equals(rawName, ignoreCase = true)
+            }
+            return if (hasConflict) "@$rawName#${accountId.take(4)}" else "@$rawName"
+        }
 
         /**
          * Kullanicinin kendi accountId'sine bagli tek "Kayitli Mesajlar" sohbetini

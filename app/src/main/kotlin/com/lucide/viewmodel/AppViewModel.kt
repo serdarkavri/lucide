@@ -64,6 +64,8 @@ data class AppUiState(
     val secureScreenEnabled: Boolean = true,
     val transportMode: TransportMode = TransportMode.DIRECT_P2P,
     val sendError: String? = null,
+    val displayName: String = "",
+    val peerNames: Map<String, String> = emptyMap(),
 )
 
 /** Aktif klasor + arama sorgusuna gore sohbetleri suzer. */
@@ -223,6 +225,8 @@ class AppViewModel(private val application: Application) : ViewModel() {
                     onboardingSeen = raw.onboardingSeen,
                     chats = refreshedChats,
                     messages = cleanedMessages,
+                    displayName = raw.displayName,
+                    peerNames = raw.peerNames,
                 )
                 if (snapshot != raw) {
                     runCatching {
@@ -240,8 +244,17 @@ class AppViewModel(private val application: Application) : ViewModel() {
                     onboardingSeen = onboardingSeen,
                     chats = loaded.chats,
                     messages = loaded.messages,
+                    displayName = loaded.displayName.orEmpty(),
+                    peerNames = loaded.peerNames,
                     onboardingVisible = if (firstBoot) !onboardingSeen else state.onboardingVisible,
                 )
+            }
+            // Kayitli gorunen adi Rust tasima katmanina ilet (imzali zarflarda tasinir).
+            if (!loaded.displayName.isNullOrBlank()) {
+                scope.launch(Dispatchers.IO) {
+                    val active = synchronized(nodeLock) { node } ?: return@launch
+                    runCatching { active.setDisplayName(loaded.displayName) }
+                }
             }
             // Kayitli remoteMsgId eslemelerini bellege geri yukle (okundu / yanit icin).
             loaded.messages.forEach { msg ->
@@ -301,8 +314,12 @@ class AppViewModel(private val application: Application) : ViewModel() {
                 val messages = LocalChatStore.purgeExpiredMessages(
                     current.messages + message, System.currentTimeMillis(),
                 )
-                val refreshed = LocalChatStore.refreshChatPreviews(chats, messages)
-                _uiState.update { it.copy(chats = refreshed, messages = messages) }
+                val updatedPeerNames = mergePeerName(current.peerNames, event.senderId, event.senderName)
+                val relabeled = relabelContactChats(chats, updatedPeerNames, current.displayName)
+                val refreshed = LocalChatStore.refreshChatPreviews(relabeled, messages)
+                _uiState.update {
+                    it.copy(chats = refreshed, messages = messages, peerNames = updatedPeerNames)
+                }
                 persistCurrent()
                 // Kullanici bu sohbeti su an goruntuluyorsa aninda ReadReceipt gonder.
                 if (_uiState.value.activeChatId == chat.id) {
@@ -336,8 +353,12 @@ class AppViewModel(private val application: Application) : ViewModel() {
                 val messages = LocalChatStore.purgeExpiredMessages(
                     current.messages + message, System.currentTimeMillis(),
                 )
-                val refreshed = LocalChatStore.refreshChatPreviews(current.chats, messages)
-                _uiState.update { it.copy(messages = messages, chats = refreshed) }
+                val updatedPeerNames = mergePeerName(current.peerNames, event.senderId, event.senderName)
+                val relabeled = relabelContactChats(current.chats, updatedPeerNames, current.displayName)
+                val refreshed = LocalChatStore.refreshChatPreviews(relabeled, messages)
+                _uiState.update {
+                    it.copy(messages = messages, chats = refreshed, peerNames = updatedPeerNames)
+                }
                 persistCurrent()
             }
             is ChatEvent.AckReceived -> {
@@ -405,6 +426,52 @@ class AppViewModel(private val application: Application) : ViewModel() {
         val active = synchronized(nodeLock) { node }
             ?: throw IllegalStateException("Core hazır değil")
         return active.decryptLocalData(ciphertext)
+    }
+
+    /** Sunucusuz gorunen adi gunceller; Rust cekirdegine ve sifreli yerel depoya yazar. */
+    fun updateDisplayName(rawName: String) {
+        val cleaned = rawName.trim().removePrefix("@").trim().take(24)
+        val current = _uiState.value
+        val relabeled = relabelContactChats(current.chats, current.peerNames, cleaned)
+        _uiState.update { it.copy(displayName = cleaned, chats = relabeled) }
+        scope.launch(Dispatchers.IO) {
+            val active = synchronized(nodeLock) { node } ?: return@launch
+            runCatching { active.setDisplayName(cleaned.ifEmpty { null }) }
+        }
+        persistCurrent()
+    }
+
+    private fun mergePeerName(
+        existing: Map<String, String>,
+        senderId: String,
+        senderName: String?,
+    ): Map<String, String> {
+        val cleaned = senderName?.trim()?.removePrefix("@")?.trim()?.take(24)
+        if (cleaned.isNullOrEmpty() || existing[senderId] == cleaned) return existing
+        return existing + (senderId to cleaned)
+    }
+
+    private fun relabelContactChats(
+        chats: List<Chat>,
+        peerNames: Map<String, String>,
+        ownDisplayName: String,
+    ): List<Chat> {
+        val ownId = currentSenderId()
+        return chats.map { chat ->
+            val accountId = chat.accountId
+            if (chat.kind == ChatKind.CONTACT && accountId != null && peerNames.containsKey(accountId)) {
+                chat.copy(
+                    title = LocalChatStore.resolvePeerLabel(
+                        accountId = accountId,
+                        peerNames = peerNames,
+                        ownAccountId = ownId,
+                        ownDisplayName = ownDisplayName.ifBlank { null },
+                    ),
+                )
+            } else {
+                chat
+            }
+        }
     }
 
     fun setSecureScreenEnabled(enabled: Boolean) {
@@ -584,6 +651,8 @@ class AppViewModel(private val application: Application) : ViewModel() {
             onboardingSeen = _uiState.value.onboardingSeen,
             chats = updatedChats,
             messages = _uiState.value.messages,
+            displayName = _uiState.value.displayName.ifBlank { null },
+            peerNames = _uiState.value.peerNames,
         )
         scope.launch {
             val savedOk = withContext(Dispatchers.IO) {
@@ -1080,6 +1149,8 @@ class AppViewModel(private val application: Application) : ViewModel() {
             onboardingSeen = current.onboardingSeen,
             chats = current.chats,
             messages = current.messages,
+            displayName = current.displayName.ifBlank { null },
+            peerNames = current.peerNames,
         )
         scope.launch(Dispatchers.IO) {
             runCatching {
