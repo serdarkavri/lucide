@@ -103,6 +103,91 @@ pub(crate) enum InnerDmPayload {
         reply_to: Option<[u8; 16]>,
         sender_name: Option<String>,
     },
+    /// Faz 5.2c: Grup E2EE Gönderici Anahtarı dağıtımı (1-1 PQ-Hibrit DM içinden taşınır).
+    SenderKeyDistribution {
+        topic_id: [u8; 32],
+        key_id: u32,
+        chain_key: [u8; 32],
+        iteration: u32,
+    },
+}
+
+/// Faz 5.2c: `/lucide/gossip/1` üzerinde taşınan Sender Keys şifreli grup mesajı.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub(crate) struct GroupEncryptedMessage {
+    /// Göndericinin bu gruptaki aktif anahtar dönemi (rotation kimliği).
+    pub(crate) key_id: u32,
+    /// Gönderici zincirindeki tek kullanımlık mesaj sıra numarası.
+    pub(crate) iteration: u32,
+    /// ChaCha20-Poly1305 şifreli `postcard(InnerGroupPayload)` + 16 B Poly1305 etiketi.
+    pub(crate) ciphertext: Vec<u8>,
+}
+
+/// Faz 5.2c: Sender Keys şifrelemesinin içinde korunan grup mesaj yükü.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub(crate) enum InnerGroupPayload {
+    Text {
+        body: String,
+        reply_to: Option<[u8; 16]>,
+        sender_name: Option<String>,
+    },
+}
+
+/// 1-1 PQ-Hibrit DM üzerinden eşlere dağıtılacak Gönderici Anahtarı anlık görüntüsü.
+#[derive(Clone)]
+pub(crate) struct SenderKeySnapshot {
+    pub(crate) topic_id: [u8; 32],
+    pub(crate) key_id: u32,
+    pub(crate) chain_key: [u8; 32],
+    pub(crate) iteration: u32,
+}
+
+impl Drop for SenderKeySnapshot {
+    fn drop(&mut self) {
+        self.chain_key.zeroize();
+    }
+}
+
+/// Grup mesajı çözme hatası: eksik anahtar (tamponla + anahtar iste) vs. geçersiz/tekrar paket.
+#[derive(Debug)]
+pub(crate) enum GroupDecryptError {
+    MissingSenderKey,
+    Failed(CoreError),
+}
+
+/// Grup E2EE durum özeti (UI + UniFFI).
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct GroupE2eeInfo {
+    /// Bu cihazın gruptaki aktif Sender Key dönemi (`0` = henüz oluşturulmadı).
+    pub key_id: u32,
+    /// Grupta anahtarı alınmış doğrulanan eş sayısı.
+    pub peer_keys_count: u32,
+}
+
+/// Tek bir `(topic_id, sender_id)` için simetrik zincir durumu.
+#[derive(Clone, Serialize, Deserialize)]
+struct SenderKeyState {
+    key_id: u32,
+    chain_key: [u8; 32],
+    iteration: u32,
+    skipped: Vec<(u32, [u8; 32])>,
+}
+
+impl Drop for SenderKeyState {
+    fn drop(&mut self) {
+        self.chain_key.zeroize();
+        for (_, key) in &mut self.skipped {
+            key.zeroize();
+        }
+    }
+}
+
+/// Şifreli diske yazılan grup Sender Keys deposu (`group_e2ee_state_<scope>.enc`).
+/// 1-1 `e2ee_state_<scope>.enc` dosyasından ayrı tutularak eski oturumlarla %100 uyumluluk korunur.
+#[derive(Default, Serialize, Deserialize)]
+struct PersistedGroupE2eeState {
+    outgoing: HashMap<[u8; 32], SenderKeyState>,
+    incoming: HashMap<([u8; 32], [u8; 32]), SenderKeyState>,
 }
 
 /// Sıra dışı paketler için saklanan tek kullanımlık mesaj anahtarı.
@@ -361,6 +446,8 @@ pub(crate) struct E2eeManager {
     db_key: Zeroizing<[u8; 32]>,
     state_path: Option<PathBuf>,
     state: Mutex<PersistedE2eeState>,
+    group_state_path: Option<PathBuf>,
+    group_state: Mutex<PersistedGroupE2eeState>,
 }
 
 impl E2eeManager {
@@ -383,9 +470,20 @@ impl E2eeManager {
                 PathBuf::from(dir).join(format!("e2ee_state_{scope}.enc"))
             });
 
+        let group_state_path = data_dir
+            .filter(|dir| !dir.trim().is_empty())
+            .map(|dir| {
+                let scope = &identity.account_id[..16.min(identity.account_id.len())];
+                PathBuf::from(dir).join(format!("group_e2ee_state_{scope}.enc"))
+            });
+
         let initial_state = match &state_path {
-            Some(path) => load_encrypted_state(path, &identity.db_key).unwrap_or_default(),
+            Some(path) => load_encrypted_blob(path, &identity.db_key).unwrap_or_default(),
             None => PersistedE2eeState::default(),
+        };
+        let initial_group_state = match &group_state_path {
+            Some(path) => load_encrypted_blob(path, &identity.db_key).unwrap_or_default(),
+            None => PersistedGroupE2eeState::default(),
         };
 
         Ok(Self {
@@ -397,6 +495,8 @@ impl E2eeManager {
             db_key: identity.db_key.clone(),
             state_path,
             state: Mutex::new(initial_state),
+            group_state_path,
+            group_state: Mutex::new(initial_group_state),
         })
     }
 
@@ -580,19 +680,233 @@ impl E2eeManager {
         let Some(path) = &self.state_path else {
             return;
         };
-        let Ok(raw) = postcard::to_allocvec(state) else {
+        save_encrypted_blob(path, &self.db_key, state);
+    }
+
+    fn persist_group_locked(&self, state: &PersistedGroupE2eeState) {
+        let Some(path) = &self.group_state_path else {
             return;
         };
-        let raw = Zeroizing::new(raw);
-        let Ok(sealed) = encrypt_state_bytes(&self.db_key, raw.as_slice()) else {
-            return;
-        };
-        if let Some(parent) = path.parent() {
-            let _ = fs::create_dir_all(parent);
+        save_encrypted_blob(path, &self.db_key, state);
+    }
+
+    /// Faz 5.2c: Belirtilen grup için yerel Gönderici Anahtarını döndürür veya oluşturur.
+    pub(crate) fn get_or_create_sender_key(
+        &self,
+        topic_id: [u8; 32],
+    ) -> Result<SenderKeySnapshot, CoreError> {
+        let mut guard = self.group_state.lock().expect("group e2ee lock poisoned");
+        if let Some(existing) = guard.outgoing.get(&topic_id) {
+            return Ok(SenderKeySnapshot {
+                topic_id,
+                key_id: existing.key_id,
+                chain_key: existing.chain_key,
+                iteration: existing.iteration,
+            });
         }
-        let tmp = path.with_extension("enc.tmp");
-        if fs::write(&tmp, &sealed).is_ok() {
-            let _ = fs::rename(&tmp, path);
+        let created = new_sender_key_state(0)?;
+        let snapshot = SenderKeySnapshot {
+            topic_id,
+            key_id: created.key_id,
+            chain_key: created.chain_key,
+            iteration: created.iteration,
+        };
+        guard.outgoing.insert(topic_id, created);
+        self.persist_group_locked(&guard);
+        Ok(snapshot)
+    }
+
+    /// Faz 5.2c: Grup Gönderici Anahtarını yeni rastgele dönem (`key_id`) ve zincirle yeniler.
+    pub(crate) fn rotate_sender_key(
+        &self,
+        topic_id: [u8; 32],
+    ) -> Result<SenderKeySnapshot, CoreError> {
+        let mut guard = self.group_state.lock().expect("group e2ee lock poisoned");
+        let prev_id = guard.outgoing.get(&topic_id).map(|s| s.key_id).unwrap_or(0);
+        let created = new_sender_key_state(prev_id)?;
+        let snapshot = SenderKeySnapshot {
+            topic_id,
+            key_id: created.key_id,
+            chain_key: created.chain_key,
+            iteration: created.iteration,
+        };
+        guard.outgoing.insert(topic_id, created);
+        self.persist_group_locked(&guard);
+        Ok(snapshot)
+    }
+
+    /// Faz 5.2c: Bir grup üyesinin 1-1 PQ-Hibrit DM üzerinden gönderdiği Gönderici Anahtarını kaydeder.
+    pub(crate) fn store_peer_sender_key(
+        &self,
+        topic_id: [u8; 32],
+        sender_id: [u8; 32],
+        key_id: u32,
+        chain_key: [u8; 32],
+        iteration: u32,
+    ) -> Result<(), CoreError> {
+        if key_id == 0 {
+            return Err(CoreError::Crypto("invalid sender key id 0".to_string()));
+        }
+        let mut guard = self.group_state.lock().expect("group e2ee lock poisoned");
+        let map_key = (topic_id, sender_id);
+        if let Some(existing) = guard.incoming.get(&map_key) {
+            if existing.key_id == key_id && existing.iteration >= iteration {
+                // Aynı dönemde geriye sarmayı reddet (tekrar saldırısını ve atlanmış anahtar kaybını önler).
+                return Ok(());
+            }
+        }
+        guard.incoming.insert(
+            map_key,
+            SenderKeyState {
+                key_id,
+                chain_key,
+                iteration,
+                skipped: Vec::new(),
+            },
+        );
+        self.persist_group_locked(&guard);
+        Ok(())
+    }
+
+    /// Faz 5.2c: Grup mesajını yerel Sender Key simetrik zinciriyle şifreler ve zinciri ilerletir.
+    pub(crate) fn encrypt_group(
+        &self,
+        topic_id: [u8; 32],
+        inner: &InnerGroupPayload,
+    ) -> Result<GroupEncryptedMessage, CoreError> {
+        let mut guard = self.group_state.lock().expect("group e2ee lock poisoned");
+        if !guard.outgoing.contains_key(&topic_id) {
+            let created = new_sender_key_state(0)?;
+            guard.outgoing.insert(topic_id, created);
+        }
+        let state = guard
+            .outgoing
+            .get_mut(&topic_id)
+            .expect("outgoing sender key exists");
+        let iteration = state.iteration;
+        let key_id = state.key_id;
+        let next_iter = iteration
+            .checked_add(1)
+            .ok_or_else(|| CoreError::Crypto("sender key iteration overflow; rotate key".to_string()))?;
+        let (msg_key, nonce, next_chain) =
+            derive_sender_key_step(&state.chain_key, &topic_id, &self.my_id, key_id, iteration);
+        let msg_key = Zeroizing::new(msg_key);
+        let aad = group_aad(&topic_id, &self.my_id, key_id, iteration);
+        let plaintext = Zeroizing::new(
+            postcard::to_allocvec(inner)
+                .map_err(|error| CoreError::Crypto(format!("group payload encode failed: {error}")))?,
+        );
+        let cipher = ChaCha20Poly1305::new_from_slice(msg_key.as_slice())
+            .map_err(|_| CoreError::Crypto("group cipher init failed".to_string()))?;
+        let ciphertext = cipher
+            .encrypt(
+                &Nonce::from(nonce),
+                AeadPayload {
+                    msg: plaintext.as_slice(),
+                    aad: &aad,
+                },
+            )
+            .map_err(|_| CoreError::Crypto("group encrypt failed".to_string()))?;
+        state.chain_key.zeroize();
+        state.chain_key = next_chain;
+        state.iteration = next_iter;
+        self.persist_group_locked(&guard);
+        Ok(GroupEncryptedMessage {
+            key_id,
+            iteration,
+            ciphertext,
+        })
+    }
+
+    /// Faz 5.2c: Eşin gönderdiği `GroupEncryptedMessage` çerçevesini çözer (ileri gizlilik + sıra dışı destek).
+    pub(crate) fn decrypt_group(
+        &self,
+        topic_id: [u8; 32],
+        sender_id: [u8; 32],
+        msg: &GroupEncryptedMessage,
+    ) -> Result<InnerGroupPayload, GroupDecryptError> {
+        let mut guard = self.group_state.lock().expect("group e2ee lock poisoned");
+        let map_key = (topic_id, sender_id);
+        let Some(existing) = guard.incoming.get(&map_key) else {
+            return Err(GroupDecryptError::MissingSenderKey);
+        };
+        if existing.key_id != msg.key_id {
+            return Err(GroupDecryptError::MissingSenderKey);
+        }
+
+        let mut working = existing.clone();
+        let aad = group_aad(&topic_id, &sender_id, msg.key_id, msg.iteration);
+
+        // 1. Önce sıra dışı gelen mesajlar için saklanan tek kullanımlık anahtarlara bak.
+        if let Some(pos) = working.skipped.iter().position(|(it, _)| *it == msg.iteration) {
+            let (_, raw_key) = working.skipped.remove(pos);
+            let msg_key = Zeroizing::new(raw_key);
+            let nonce = derive_sender_key_nonce(&msg_key, &topic_id, &sender_id, msg.key_id, msg.iteration);
+            let inner = decrypt_group_aead(&msg_key, &nonce, &aad, &msg.ciphertext)
+                .map_err(GroupDecryptError::Failed)?;
+            guard.incoming.insert(map_key, working);
+            self.persist_group_locked(&guard);
+            return Ok(inner);
+        }
+
+        if msg.iteration < working.iteration {
+            return Err(GroupDecryptError::Failed(CoreError::Crypto(
+                "replayed or expired group message".to_string(),
+            )));
+        }
+
+        let delta = (msg.iteration - working.iteration) as usize;
+        if delta > MAX_SKIP {
+            return Err(GroupDecryptError::Failed(CoreError::Crypto(
+                "too many skipped group messages".to_string(),
+            )));
+        }
+
+        // 2. Aradaki atlanan adımları ileri sar ve tek kullanımlık mesaj anahtarlarını sakla.
+        while working.iteration < msg.iteration {
+            let cur_iter = working.iteration;
+            let (mk, _, next_chain) =
+                derive_sender_key_step(&working.chain_key, &topic_id, &sender_id, working.key_id, cur_iter);
+            if working.skipped.len() >= MAX_SKIP {
+                working.skipped.remove(0);
+            }
+            working.skipped.push((cur_iter, mk));
+            working.chain_key.zeroize();
+            working.chain_key = next_chain;
+            working.iteration = cur_iter + 1;
+        }
+
+        let (msg_key, nonce, next_chain) = derive_sender_key_step(
+            &working.chain_key,
+            &topic_id,
+            &sender_id,
+            working.key_id,
+            msg.iteration,
+        );
+        let msg_key = Zeroizing::new(msg_key);
+        let inner = decrypt_group_aead(&msg_key, &nonce, &aad, &msg.ciphertext)
+            .map_err(GroupDecryptError::Failed)?;
+
+        working.chain_key.zeroize();
+        working.chain_key = next_chain;
+        working.iteration = msg.iteration.saturating_add(1);
+        guard.incoming.insert(map_key, working);
+        self.persist_group_locked(&guard);
+        Ok(inner)
+    }
+
+    /// Faz 5.2c: Belirli bir grup için yerel Sender Key dönemi ve bilinen eş anahtar sayısını döndürür.
+    pub(crate) fn group_e2ee_info(&self, topic_id: [u8; 32]) -> GroupE2eeInfo {
+        let guard = self.group_state.lock().expect("group e2ee lock poisoned");
+        let key_id = guard.outgoing.get(&topic_id).map(|s| s.key_id).unwrap_or(0);
+        let peer_keys_count = guard
+            .incoming
+            .keys()
+            .filter(|(tid, _)| *tid == topic_id)
+            .count() as u32;
+        GroupE2eeInfo {
+            key_id,
+            peer_keys_count,
         }
     }
 }
@@ -788,7 +1102,27 @@ fn encrypt_state_bytes(db_key: &[u8; 32], plaintext: &[u8]) -> Result<Vec<u8>, C
     Ok(out)
 }
 
-fn load_encrypted_state(path: &Path, db_key: &[u8; 32]) -> Result<PersistedE2eeState, CoreError> {
+fn save_encrypted_blob<T: Serialize>(path: &Path, db_key: &[u8; 32], value: &T) {
+    let Ok(raw) = postcard::to_allocvec(value) else {
+        return;
+    };
+    let raw = Zeroizing::new(raw);
+    let Ok(sealed) = encrypt_state_bytes(db_key, raw.as_slice()) else {
+        return;
+    };
+    if let Some(parent) = path.parent() {
+        let _ = fs::create_dir_all(parent);
+    }
+    let tmp = path.with_extension("enc.tmp");
+    if fs::write(&tmp, &sealed).is_ok() {
+        let _ = fs::rename(&tmp, path);
+    }
+}
+
+fn load_encrypted_blob<T: serde::de::DeserializeOwned>(
+    path: &Path,
+    db_key: &[u8; 32],
+) -> Result<T, CoreError> {
     let raw = fs::read(path).map_err(|error| CoreError::Crypto(error.to_string()))?;
     if raw.len() < STATE_NONCE_LEN + STATE_TAG_LEN {
         return Err(CoreError::Crypto("e2ee state too short".to_string()));
@@ -805,6 +1139,105 @@ fn load_encrypted_state(path: &Path, db_key: &[u8; 32]) -> Result<PersistedE2eeS
     );
     postcard::from_bytes(plain.as_slice())
         .map_err(|error| CoreError::Crypto(format!("e2ee state decode failed: {error}")))
+}
+
+fn new_sender_key_state(exclude_key_id: u32) -> Result<SenderKeyState, CoreError> {
+    let mut chain_key = [0u8; 32];
+    getrandom::fill(&mut chain_key)
+        .map_err(|error| CoreError::Crypto(format!("sender key rng failed: {error}")))?;
+    let mut id_bytes = [0u8; 4];
+    let mut key_id = 0u32;
+    for _ in 0..8 {
+        getrandom::fill(&mut id_bytes)
+            .map_err(|error| CoreError::Crypto(format!("sender key id rng failed: {error}")))?;
+        let candidate = u32::from_le_bytes(id_bytes);
+        if candidate != 0 && candidate != exclude_key_id {
+            key_id = candidate;
+            break;
+        }
+    }
+    if key_id == 0 {
+        key_id = exclude_key_id.wrapping_add(1).max(1);
+    }
+    Ok(SenderKeyState {
+        key_id,
+        chain_key,
+        iteration: 0,
+        skipped: Vec::new(),
+    })
+}
+
+fn derive_sender_key_step(
+    chain_key: &[u8; 32],
+    topic_id: &[u8; 32],
+    sender_id: &[u8; 32],
+    key_id: u32,
+    iteration: u32,
+) -> ([u8; 32], [u8; 12], [u8; 32]) {
+    let mut ikm = [0u8; 104];
+    ikm[0..32].copy_from_slice(chain_key);
+    ikm[32..64].copy_from_slice(topic_id);
+    ikm[64..96].copy_from_slice(sender_id);
+    ikm[96..100].copy_from_slice(&key_id.to_le_bytes());
+    ikm[100..104].copy_from_slice(&iteration.to_le_bytes());
+
+    let msg_key = blake3::derive_key("lucide-sk-msg-v1", &ikm);
+    let next_chain = blake3::derive_key("lucide-sk-chain-v1", &ikm);
+    let nonce = derive_sender_key_nonce(&msg_key, topic_id, sender_id, key_id, iteration);
+    ikm.zeroize();
+    (msg_key, nonce, next_chain)
+}
+
+fn derive_sender_key_nonce(
+    msg_key: &[u8; 32],
+    topic_id: &[u8; 32],
+    sender_id: &[u8; 32],
+    key_id: u32,
+    iteration: u32,
+) -> [u8; 12] {
+    let mut ikm = [0u8; 104];
+    ikm[0..32].copy_from_slice(msg_key);
+    ikm[32..64].copy_from_slice(topic_id);
+    ikm[64..96].copy_from_slice(sender_id);
+    ikm[96..100].copy_from_slice(&key_id.to_le_bytes());
+    ikm[100..104].copy_from_slice(&iteration.to_le_bytes());
+    let full = blake3::derive_key("lucide-sk-nonce-v1", &ikm);
+    ikm.zeroize();
+    let mut nonce = [0u8; 12];
+    nonce.copy_from_slice(&full[..12]);
+    nonce
+}
+
+fn group_aad(topic_id: &[u8; 32], sender_id: &[u8; 32], key_id: u32, iteration: u32) -> [u8; 72] {
+    let mut aad = [0u8; 72];
+    aad[0..32].copy_from_slice(topic_id);
+    aad[32..64].copy_from_slice(sender_id);
+    aad[64..68].copy_from_slice(&key_id.to_le_bytes());
+    aad[68..72].copy_from_slice(&iteration.to_le_bytes());
+    aad
+}
+
+fn decrypt_group_aead(
+    msg_key: &[u8; 32],
+    nonce: &[u8; 12],
+    aad: &[u8],
+    ciphertext: &[u8],
+) -> Result<InnerGroupPayload, CoreError> {
+    let cipher = ChaCha20Poly1305::new_from_slice(msg_key)
+        .map_err(|_| CoreError::Crypto("group cipher init failed".to_string()))?;
+    let plain = Zeroizing::new(
+        cipher
+            .decrypt(
+                &Nonce::from(*nonce),
+                AeadPayload {
+                    msg: ciphertext,
+                    aad,
+                },
+            )
+            .map_err(|_| CoreError::Crypto("group decrypt authentication failed".to_string()))?,
+    );
+    postcard::from_bytes(plain.as_slice())
+        .map_err(|error| CoreError::Crypto(format!("group payload decode failed: {error}")))
 }
 
 #[cfg(test)]
@@ -1071,6 +1504,141 @@ mod tests {
             }
             _ => panic!("expected text"),
         }
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn sender_keys_roundtrip_out_of_order_and_replay_rejection() {
+        let (alice, alice_id, _) = test_manager(None);
+        let (bob, _, _) = test_manager(None);
+        let topic_id = [0x42u8; 32];
+
+        let snap = alice
+            .get_or_create_sender_key(topic_id)
+            .expect("alice sender key");
+        bob.store_peer_sender_key(topic_id, alice_id, snap.key_id, snap.chain_key, snap.iteration)
+            .expect("bob stores sender key");
+
+        let c0 = alice
+            .encrypt_group(
+                topic_id,
+                &InnerGroupPayload::Text {
+                    body: "mesaj-0".to_string(),
+                    reply_to: None,
+                    sender_name: Some("Alice".to_string()),
+                },
+            )
+            .expect("enc 0");
+        let c1 = alice
+            .encrypt_group(
+                topic_id,
+                &InnerGroupPayload::Text {
+                    body: "mesaj-1".to_string(),
+                    reply_to: None,
+                    sender_name: None,
+                },
+            )
+            .expect("enc 1");
+        let c2 = alice
+            .encrypt_group(
+                topic_id,
+                &InnerGroupPayload::Text {
+                    body: "mesaj-2".to_string(),
+                    reply_to: None,
+                    sender_name: None,
+                },
+            )
+            .expect("enc 2");
+
+        // Sıra dışı teslimat: önce 2, sonra 0, sonra 1
+        match bob.decrypt_group(topic_id, alice_id, &c2).expect("dec 2") {
+            InnerGroupPayload::Text { body, .. } => assert_eq!(body, "mesaj-2"),
+        }
+        match bob.decrypt_group(topic_id, alice_id, &c0).expect("dec 0") {
+            InnerGroupPayload::Text { body, sender_name, .. } => {
+                assert_eq!(body, "mesaj-0");
+                assert_eq!(sender_name.as_deref(), Some("Alice"));
+            }
+        }
+        match bob.decrypt_group(topic_id, alice_id, &c1).expect("dec 1") {
+            InnerGroupPayload::Text { body, .. } => assert_eq!(body, "mesaj-1"),
+        }
+
+        // Aynı mesaj tekrar gelirse reddedilmeli (replay koruması)
+        assert!(matches!(
+            bob.decrypt_group(topic_id, alice_id, &c1),
+            Err(GroupDecryptError::Failed(_))
+        ));
+    }
+
+    #[test]
+    fn sender_keys_rotation_requires_new_key_and_recovers() {
+        let (alice, alice_id, _) = test_manager(None);
+        let (bob, _, _) = test_manager(None);
+        let topic_id = [0x99u8; 32];
+
+        let snap1 = alice.get_or_create_sender_key(topic_id).expect("snap1");
+        bob.store_peer_sender_key(topic_id, alice_id, snap1.key_id, snap1.chain_key, snap1.iteration)
+            .expect("store 1");
+
+        let snap2 = alice.rotate_sender_key(topic_id).expect("rotate");
+        assert_ne!(snap1.key_id, snap2.key_id);
+
+        let after_rotate = alice
+            .encrypt_group(
+                topic_id,
+                &InnerGroupPayload::Text {
+                    body: "yeni-donem".to_string(),
+                    reply_to: None,
+                    sender_name: None,
+                },
+            )
+            .expect("enc after rotate");
+
+        // Bob eski dönemde kaldığı için MissingSenderKey döner (tamponlanır + yeni anahtar istenir)
+        assert!(matches!(
+            bob.decrypt_group(topic_id, alice_id, &after_rotate),
+            Err(GroupDecryptError::MissingSenderKey)
+        ));
+
+        // Yeni anahtar ulaşınca çözülür
+        bob.store_peer_sender_key(topic_id, alice_id, snap2.key_id, snap2.chain_key, snap2.iteration)
+            .expect("store 2");
+        match bob.decrypt_group(topic_id, alice_id, &after_rotate).expect("dec after rotate") {
+            InnerGroupPayload::Text { body, .. } => assert_eq!(body, "yeni-donem"),
+        }
+    }
+
+    #[test]
+    fn sender_keys_persist_across_restart() {
+        let dir = std::env::temp_dir().join(format!(
+            "lucide_group_e2ee_test_{}",
+            uuid::Uuid::now_v7()
+        ));
+        let dir_str = dir.to_string_lossy().to_string();
+        let mnemonic = generate_mnemonic();
+        let mat = derive_identity_material(&mnemonic).expect("mat");
+        let topic_id = [0x7Au8; 32];
+
+        let mgr1 = E2eeManager::new(Some(&dir_str), &mat).expect("mgr1");
+        let snap1 = mgr1.get_or_create_sender_key(topic_id).expect("key1");
+        let _ = mgr1
+            .encrypt_group(
+                topic_id,
+                &InnerGroupPayload::Text {
+                    body: "ilk".to_string(),
+                    reply_to: None,
+                    sender_name: None,
+                },
+            )
+            .expect("enc1");
+        drop(mgr1);
+
+        let mgr2 = E2eeManager::new(Some(&dir_str), &mat).expect("mgr2");
+        let snap2 = mgr2.get_or_create_sender_key(topic_id).expect("key2");
+        assert_eq!(snap1.key_id, snap2.key_id);
+        assert_eq!(snap2.iteration, 1);
 
         let _ = fs::remove_dir_all(&dir);
     }

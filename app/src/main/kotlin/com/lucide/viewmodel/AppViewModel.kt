@@ -60,6 +60,20 @@ sealed interface SafetyNumberState {
     data class Error(val peerId: String, val message: String, val e2eeStatus: String) : SafetyNumberState
 }
 
+/** Faz 5.2c: Grup E2EE (Sender Keys) durum ve anahtar yenileme arayuzu. */
+sealed interface GroupE2eeState {
+    data object Idle : GroupE2eeState
+    data class Loading(val topicId: String) : GroupE2eeState
+    data class Ready(
+        val topicId: String,
+        val keyId: Long,
+        val peerKeysCount: Int,
+        val rotating: Boolean = false,
+        val notice: String? = null,
+    ) : GroupE2eeState
+    data class Error(val topicId: String, val message: String) : GroupE2eeState
+}
+
 data class AppUiState(
     val initialized: Boolean = false,
     val core: CoreStatus = CoreStatus.Loading,
@@ -84,6 +98,7 @@ data class AppUiState(
     val peerNames: Map<String, String> = emptyMap(),
     val peerLookup: PeerLookupState = PeerLookupState.Idle,
     val safetyNumber: SafetyNumberState = SafetyNumberState.Idle,
+    val groupE2ee: GroupE2eeState = GroupE2eeState.Idle,
 )
 
 /** Aktif klasor + arama sorgusuna gore sohbetleri suzer. */
@@ -1011,6 +1026,7 @@ class AppViewModel(private val application: Application) : ViewModel() {
                     activeChatId = null,
                     sendError = null,
                     safetyNumber = SafetyNumberState.Idle,
+                    groupE2ee = GroupE2eeState.Idle,
                 )
             }
         }
@@ -1069,6 +1085,93 @@ class AppViewModel(private val application: Application) : ViewModel() {
         safetyNumberJob?.cancel()
         if (_uiState.value.safetyNumber != SafetyNumberState.Idle) {
             _uiState.update { it.copy(safetyNumber = SafetyNumberState.Idle) }
+        }
+    }
+
+    /** Faz 5.2c: Grup Sender Keys E2EE durumunu getirir. */
+    fun loadGroupE2ee(topicId: String) {
+        val normalized = topicId.trim().lowercase()
+        if (normalized.length != 64) return
+        _uiState.update { it.copy(groupE2ee = GroupE2eeState.Loading(normalized)) }
+        scope.launch {
+            val outcome = withContext(Dispatchers.IO) {
+                runCatching {
+                    val active = synchronized(nodeLock) { node }
+                        ?: throw IllegalStateException("Core hazır değil")
+                    active.groupE2eeInfo(normalized)
+                }
+            }
+            outcome.onSuccess { info ->
+                _uiState.update {
+                    it.copy(
+                        groupE2ee = GroupE2eeState.Ready(
+                            topicId = normalized,
+                            keyId = info.keyId.toLong(),
+                            peerKeysCount = info.peerKeysCount.toInt(),
+                        ),
+                    )
+                }
+            }.onFailure { err ->
+                _uiState.update {
+                    it.copy(
+                        groupE2ee = GroupE2eeState.Error(
+                            topicId = normalized,
+                            message = err.message ?: "Grup E2EE bilgisi alınamadı.",
+                        ),
+                    )
+                }
+            }
+        }
+    }
+
+    /** Faz 5.2c: Grup Sender Key'ini yeniler ve aktif üyelere 1-1 PQ-E2EE ile dağıtır. */
+    fun rotateGroupKey(topicId: String) {
+        val normalized = topicId.trim().lowercase()
+        if (normalized.length != 64) return
+        val current = _uiState.value.groupE2ee
+        if (current is GroupE2eeState.Ready) {
+            _uiState.update { it.copy(groupE2ee = current.copy(rotating = true, notice = null)) }
+        } else {
+            _uiState.update { it.copy(groupE2ee = GroupE2eeState.Loading(normalized)) }
+        }
+        scope.launch {
+            val outcome = withContext(Dispatchers.IO) {
+                runCatching {
+                    val active = synchronized(nodeLock) { node }
+                        ?: throw IllegalStateException("Core hazır değil")
+                    val newKeyId = active.rotateGroupKey(normalized)
+                    val info = active.groupE2eeInfo(normalized)
+                    newKeyId to info
+                }
+            }
+            outcome.onSuccess { (newKeyId, info) ->
+                _uiState.update {
+                    it.copy(
+                        groupE2ee = GroupE2eeState.Ready(
+                            topicId = normalized,
+                            keyId = newKeyId.toLong(),
+                            peerKeysCount = info.peerKeysCount.toInt(),
+                            rotating = false,
+                            notice = "Gönderici anahtarı yenilendi ve çevrimiçi üyelere PQ-E2EE ile dağıtıldı.",
+                        ),
+                    )
+                }
+            }.onFailure { err ->
+                _uiState.update {
+                    it.copy(
+                        groupE2ee = GroupE2eeState.Error(
+                            topicId = normalized,
+                            message = err.message ?: "Anahtar yenilenemedi.",
+                        ),
+                    )
+                }
+            }
+        }
+    }
+
+    fun clearGroupE2ee() {
+        if (_uiState.value.groupE2ee != GroupE2eeState.Idle) {
+            _uiState.update { it.copy(groupE2ee = GroupE2eeState.Idle) }
         }
     }
 

@@ -77,6 +77,7 @@
 - [x] Grup kuralı: her üye kendi anahtarıyla imzalı yayın; `ChatEvent::TopicMessageReceived`
 - [x] UniFFI: `create_topic` / `parse_topic_invite` / `join_topic` / `send_topic_text` + iki düğümlü gossip entegrasyon testleri
 - [x] Android: FAB "Davet Kodu ile Katıl", otomatik yeniden katılım, üst bar "Davet Kopyala", kanalda owner olmayana salt-okunur bant
-### Faz 5.2 — Medya ve Diğer (SIRADA)
+### Faz 5.2 — Medya, QR ve Grup E2EE (TAMAMLANDI)
 - [x] Sesli not dalga formu ve `/lucide/blobs/1` (BLAKE3 + ChaCha20-Poly1305) şifreli fotoğraf/dosya transferi (Faz 5.2b)
+- [x] Grup E2EE — Sender Keys (simetrik zincir + 1-1 PQ-Hibrit DM anahtar dağıtımı + key rotation) (Faz 5.2c)
 - [ ] Grup Sender Keys → MLS yükseltme yolu

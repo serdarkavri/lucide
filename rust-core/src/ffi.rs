@@ -14,7 +14,7 @@ use std::ffi::{c_char, c_void, CString};
 use std::sync::Arc;
 use zeroize::Zeroizing;
 
-use crate::e2ee::E2eeManager;
+use crate::e2ee::{E2eeManager, GroupE2eeInfo};
 use crate::network::{
     core_runtime, parse_topic_invite, ChatEventListener, LucideTransport, TopicInvite,
     TransportMode, BLOB_TIMEOUT, LOOKUP_TIMEOUT, SEND_TIMEOUT,
@@ -318,6 +318,21 @@ impl LucideNode {
                 .await
             })
             .map_err(|_| CoreError::Network("topic broadcast timed out".to_string()))?
+    }
+
+    /// Faz 5.2c: Grup için Gönderici Anahtarını (Sender Key) yeniler ve bilinen eşlere dağıtır.
+    pub fn rotate_group_key(&self, topic_id: String) -> Result<u32, CoreError> {
+        let transport = self.transport.clone();
+        core_runtime()
+            .block_on(async move {
+                tokio::time::timeout(SEND_TIMEOUT, transport.rotate_group_key(&topic_id)).await
+            })
+            .map_err(|_| CoreError::Network("group key rotation timed out".to_string()))?
+    }
+
+    /// Faz 5.2c: Belirli bir grup için yerel Sender Key dönemi ve eş anahtar sayısını döndürür.
+    pub fn group_e2ee_info(&self, topic_id: String) -> Result<GroupE2eeInfo, CoreError> {
+        self.transport.group_e2ee_info(&topic_id)
     }
 
     /// Gracefully closes the QUIC endpoint and stops all transport tasks.

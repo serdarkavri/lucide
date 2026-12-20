@@ -141,6 +141,10 @@ class MainActivity : ComponentActivity() {
                                 safetyNumberState = state.safetyNumber,
                                 onOpenSafetyNumber = viewModel::loadSafetyNumber,
                                 onDismissSafetyNumber = viewModel::clearSafetyNumber,
+                                groupE2eeState = state.groupE2ee,
+                                onOpenGroupE2ee = viewModel::loadGroupE2ee,
+                                onRotateGroupKey = viewModel::rotateGroupKey,
+                                onDismissGroupE2ee = viewModel::clearGroupE2ee,
                             )
                         } else {
                             LaunchedEffect(state.activeChatId) { viewModel.closeChat() }

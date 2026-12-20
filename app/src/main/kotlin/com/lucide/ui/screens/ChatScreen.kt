@@ -79,6 +79,7 @@ import com.lucide.ui.components.VoiceNoteRecorderBar
 import com.lucide.ui.components.copyUriToMediaCache
 import com.lucide.ui.theme.LucideIcons
 import com.lucide.ui.theme.LucidePalette
+import com.lucide.viewmodel.GroupE2eeState
 import com.lucide.viewmodel.SafetyNumberState
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
@@ -137,6 +138,10 @@ fun ChatScreen(
     safetyNumberState: SafetyNumberState = SafetyNumberState.Idle,
     onOpenSafetyNumber: (String) -> Unit = {},
     onDismissSafetyNumber: () -> Unit = {},
+    groupE2eeState: GroupE2eeState = GroupE2eeState.Idle,
+    onOpenGroupE2ee: (String) -> Unit = {},
+    onRotateGroupKey: (String) -> Unit = {},
+    onDismissGroupE2ee: () -> Unit = {},
 ) {
     BackHandler(onBack = onBack)
     val context = LocalContext.current
@@ -250,6 +255,17 @@ fun ChatScreen(
                         Icon(
                             imageVector = LucideIcons.Lock,
                             contentDescription = "Güvenlik Numarası",
+                            tint = LucidePalette.Accent,
+                            modifier = Modifier.size(19.dp),
+                        )
+                    }
+                }
+                // Faz 5.2c: Gruplarda Sender Keys E2EE durumu ve anahtar yenileme butonu.
+                if (chat.kind == ChatKind.GROUP && chat.topicId != null) {
+                    IconButton(onClick = { onOpenGroupE2ee(chat.topicId) }) {
+                        Icon(
+                            imageVector = LucideIcons.Lock,
+                            contentDescription = "Grup E2EE (Sender Keys)",
                             tint = LucidePalette.Accent,
                             modifier = Modifier.size(19.dp),
                         )
@@ -699,6 +715,15 @@ fun ChatScreen(
                 Toast.makeText(context, "Davet kodu kopyalandı", Toast.LENGTH_SHORT).show()
             },
             onDismiss = { inviteQrVisible = false },
+        )
+    }
+
+    if (groupE2eeState !is GroupE2eeState.Idle) {
+        GroupE2eeDialog(
+            state = groupE2eeState,
+            groupTitle = chat.title,
+            onRotate = onRotateGroupKey,
+            onDismiss = onDismissGroupE2ee,
         )
     }
 
@@ -1285,7 +1310,7 @@ private fun senderColorFor(senderId: String): Color {
 private fun chatKindLabel(kind: ChatKind): String = when (kind) {
     ChatKind.SAVED -> "Kayıtlı Mesajlar"
     ChatKind.CONTACT -> "Kişi"
-    ChatKind.GROUP -> "Grup"
+    ChatKind.GROUP -> "Grup · E2EE (Sender Keys)"
     ChatKind.CHANNEL -> "Kanal"
 }
 
@@ -1299,4 +1324,119 @@ private fun formatMessageTime(timestampMs: Long): String {
         now.get(Calendar.DAY_OF_YEAR) == then.get(Calendar.DAY_OF_YEAR)
     val pattern = if (sameDay) "HH:mm" else "dd.MM HH:mm"
     return SimpleDateFormat(pattern, Locale.getDefault()).format(Date(timestampMs))
+}
+
+@Composable
+private fun GroupE2eeDialog(
+    state: GroupE2eeState,
+    groupTitle: String,
+    onRotate: (String) -> Unit,
+    onDismiss: () -> Unit,
+) {
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        containerColor = LucidePalette.Surface,
+        title = {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Icon(
+                    imageVector = LucideIcons.Lock,
+                    contentDescription = null,
+                    tint = LucidePalette.Accent,
+                    modifier = Modifier.size(18.dp),
+                )
+                Spacer(Modifier.width(8.dp))
+                Text(
+                    text = "Grup E2EE · Sender Keys",
+                    color = LucidePalette.TextPrimary,
+                    fontSize = 16.sp,
+                    fontWeight = FontWeight.SemiBold,
+                )
+            }
+        },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Text(
+                    text = "$groupTitle grubundaki mesajlar Sender Keys simetrik zinciri (ChaCha20-Poly1305) ile uçtan uca şifrelenir; anahtarlar üyelere 1-1 PQ-Hibrit DM üzerinden dağıtılır.",
+                    color = LucidePalette.TextSecondary,
+                    fontSize = 12.sp,
+                    lineHeight = 17.sp,
+                )
+                when (state) {
+                    is GroupE2eeState.Idle -> Unit
+                    is GroupE2eeState.Loading -> {
+                        Text(
+                            text = "Grup anahtar durumu okunuyor...",
+                            color = LucidePalette.TextSecondary,
+                            fontSize = 12.sp,
+                        )
+                    }
+                    is GroupE2eeState.Error -> {
+                        Text(
+                            text = state.message,
+                            color = LucidePalette.Error,
+                            fontSize = 12.sp,
+                        )
+                    }
+                    is GroupE2eeState.Ready -> {
+                        val keyHex = if (state.keyId == 0L) {
+                            "İlk mesajda oluşur"
+                        } else {
+                            "#${state.keyId.toString(16).uppercase().padStart(8, '0')}"
+                        }
+                        Surface(
+                            color = LucidePalette.Background,
+                            shape = RoundedCornerShape(10.dp),
+                            border = BorderStroke(1.dp, LucidePalette.Outline),
+                        ) {
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(12.dp),
+                                verticalArrangement = Arrangement.spacedBy(6.dp),
+                            ) {
+                                Text(
+                                    text = "Gönderici Anahtarı: $keyHex",
+                                    color = LucidePalette.Accent,
+                                    fontSize = 13.sp,
+                                    fontFamily = FontFamily.Monospace,
+                                    fontWeight = FontWeight.SemiBold,
+                                )
+                                Text(
+                                    text = "Doğrulanmış üye anahtarı: ${state.peerKeysCount}",
+                                    color = LucidePalette.TextPrimary,
+                                    fontSize = 12.sp,
+                                )
+                            }
+                        }
+                        if (state.notice != null) {
+                            Text(
+                                text = state.notice,
+                                color = LucidePalette.Accent,
+                                fontSize = 12.sp,
+                            )
+                        }
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            if (state is GroupE2eeState.Ready) {
+                TextButton(
+                    onClick = { onRotate(state.topicId) },
+                    enabled = !state.rotating,
+                ) {
+                    Text(
+                        text = if (state.rotating) "Yenileniyor..." else "Anahtarı Yenile",
+                        color = LucidePalette.Accent,
+                        fontWeight = FontWeight.SemiBold,
+                    )
+                }
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) {
+                Text("Kapat", color = LucidePalette.TextSecondary)
+            }
+        },
+    )
 }
