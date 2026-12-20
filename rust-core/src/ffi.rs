@@ -151,9 +151,14 @@ impl LucideNode {
             }
         };
         let transport = self.transport.clone();
-        let future = transport.send_text(&peer_id, text, reply_to, ttl_sec);
         core_runtime()
-            .block_on(tokio::time::timeout(SEND_TIMEOUT, future))
+            .block_on(async move {
+                tokio::time::timeout(
+                    SEND_TIMEOUT,
+                    transport.send_text(&peer_id, text, reply_to, ttl_sec),
+                )
+                .await
+            })
             .map_err(|_| CoreError::Network("send timed out; peer may be offline".to_string()))?
     }
 
@@ -208,9 +213,14 @@ impl LucideNode {
             }
         };
         let transport = self.transport.clone();
-        let future = transport.send_topic_text(&topic_id, text, reply_to, ttl_sec);
         core_runtime()
-            .block_on(tokio::time::timeout(SEND_TIMEOUT, future))
+            .block_on(async move {
+                tokio::time::timeout(
+                    SEND_TIMEOUT,
+                    transport.send_topic_text(&topic_id, text, reply_to, ttl_sec),
+                )
+                .await
+            })
             .map_err(|_| CoreError::Network("topic broadcast timed out".to_string()))?
     }
 
