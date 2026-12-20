@@ -386,14 +386,10 @@ class AppViewModel(private val application: Application) : ViewModel() {
                     voiceWaveform = waveform,
                 )
                 val updatedPeerNames = mergePeerName(current.peerNames, event.senderId, event.senderName)
-                val ownId = (current.core as? CoreStatus.Ready)?.accountId
-                val relabeledChats = relabelContactChats(
-                    chats = chats,
-                    peerNames = updatedPeerNames,
-                    ownAccountId = ownId,
-                    ownDisplayName = current.displayName.ifBlank { null },
+                val relabeledChats = relabelContactChats(chats, updatedPeerNames, current.displayName)
+                val messages = LocalChatStore.purgeExpiredMessages(
+                    current.messages + incoming, System.currentTimeMillis(),
                 )
-                val messages = current.messages + incoming
                 val refreshed = LocalChatStore.refreshChatPreviews(relabeledChats, messages)
                 _uiState.update {
                     it.copy(
@@ -406,6 +402,7 @@ class AppViewModel(private val application: Application) : ViewModel() {
                 if (_uiState.value.activeChatId == chat.id) {
                     sendReadReceiptAsync(event.senderId, event.msgId)
                 }
+                retryQueuedForChat(chat.id)
             }
             is ChatEvent.TopicMessageReceived -> {
                 if (remoteMsgIds.containsKey(event.msgId)) return
