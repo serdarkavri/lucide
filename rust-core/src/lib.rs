@@ -4,6 +4,7 @@
 //! JNI `nativePing()` bridge, and real BIP-39 + Ed25519 device identity
 //! (Phase 3.1, see `identity`).
 
+pub mod e2ee;
 pub mod ffi;
 pub mod identity;
 pub mod network;

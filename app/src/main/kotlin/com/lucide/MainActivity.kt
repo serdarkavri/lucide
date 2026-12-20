@@ -135,6 +135,9 @@ class MainActivity : ComponentActivity() {
                                 onSetTtl = { ttlSec -> viewModel.setChatTtl(chat.id, ttlSec) },
                                 onDelete = viewModel::deleteMessage,
                                 onPurgeExpired = viewModel::purgeExpiredMessages,
+                                safetyNumberState = state.safetyNumber,
+                                onOpenSafetyNumber = viewModel::loadSafetyNumber,
+                                onDismissSafetyNumber = viewModel::clearSafetyNumber,
                             )
                         } else {
                             LaunchedEffect(state.activeChatId) { viewModel.closeChat() }

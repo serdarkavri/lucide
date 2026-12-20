@@ -14,6 +14,7 @@ use std::ffi::{c_char, c_void, CString};
 use std::sync::Arc;
 use zeroize::Zeroizing;
 
+use crate::e2ee::E2eeManager;
 use crate::network::{
     core_runtime, parse_topic_invite, ChatEventListener, LucideTransport, TopicInvite,
     TransportMode, LOOKUP_TIMEOUT, SEND_TIMEOUT,
@@ -99,9 +100,11 @@ impl LucideNode {
         let identity = crate::identity::derive_identity_material(mnemonic.as_str())?;
         // Ed25519 signing seed doubles as the iroh secret key: iroh::EndpointId
         // is therefore identical to the Lucide Account ID.
+        let e2ee = Arc::new(E2eeManager::new(Some(&config.data_dir), &identity)?);
         let signer = iroh::SecretKey::from_bytes(&identity.signing_seed);
         let transport = core_runtime().block_on(LucideTransport::bind(
             signer,
+            e2ee,
             config.transport_mode,
             &config.custom_relays,
         ))?;
@@ -143,6 +146,22 @@ impl LucideNode {
                 tokio::time::timeout(LOOKUP_TIMEOUT, transport.fetch_peer_profile(&peer_id)).await
             })
             .map_err(|_| CoreError::Network("peer lookup timed out".to_string()))?
+    }
+
+    /// Faz 4.2: Eş ile 60 haneli PQ-Hibrit (Ed25519 + X25519 + ML-KEM-768) SAS
+    /// Güvenlik Numarasını döndürür. Eşin PQ anahtarı önbellekte yoksa canlı sorgular.
+    pub fn safety_number(&self, peer_id: String) -> Result<String, CoreError> {
+        let transport = self.transport.clone();
+        core_runtime()
+            .block_on(async move {
+                tokio::time::timeout(LOOKUP_TIMEOUT, transport.safety_number(&peer_id)).await
+            })
+            .map_err(|_| CoreError::Network("safety number lookup timed out".to_string()))?
+    }
+
+    /// Faz 4.2: Eş için PQ-Hibrit E2EE oturum durumunu döndürür.
+    pub fn e2ee_status(&self, peer_id: String) -> String {
+        self.transport.e2ee_status(&peer_id)
     }
 
     /// Opens a live QUIC connection to `peer_id` (64 hex Account ID), sends the

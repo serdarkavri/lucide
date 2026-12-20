@@ -55,6 +55,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -67,6 +68,7 @@ import com.lucide.data.LocalMessage
 import com.lucide.data.MessageStatus
 import com.lucide.ui.theme.LucideIcons
 import com.lucide.ui.theme.LucidePalette
+import com.lucide.viewmodel.SafetyNumberState
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import java.text.SimpleDateFormat
@@ -108,6 +110,9 @@ fun ChatScreen(
     onSetTtl: (Int) -> Unit,
     onDelete: (String) -> Unit,
     onPurgeExpired: () -> Unit,
+    safetyNumberState: SafetyNumberState = SafetyNumberState.Idle,
+    onOpenSafetyNumber: (String) -> Unit = {},
+    onDismissSafetyNumber: () -> Unit = {},
 ) {
     BackHandler(onBack = onBack)
     val context = LocalContext.current
@@ -172,6 +177,17 @@ fun ChatScreen(
                         fontSize = 11.sp,
                         fontWeight = FontWeight.Medium,
                     )
+                }
+                // Faz 4.2: 1-1 kisilerde PQ-Hibrit E2EE Guvenlik Numarasi dogrulama butonu.
+                if (chat.kind == ChatKind.CONTACT && chat.accountId != null) {
+                    IconButton(onClick = { onOpenSafetyNumber(chat.accountId) }) {
+                        Icon(
+                            imageVector = LucideIcons.Lock,
+                            contentDescription = "Güvenlik Numarası",
+                            tint = LucidePalette.Accent,
+                            modifier = Modifier.size(19.dp),
+                        )
+                    }
                 }
                 // Faz 5.1: Grup/Kanal davet kodunu panoya kopyala.
                 if ((chat.kind == ChatKind.GROUP || chat.kind == ChatKind.CHANNEL) && chat.inviteCode != null) {
@@ -535,6 +551,19 @@ fun ChatScreen(
                 }
             }
         }
+    }
+
+    if (safetyNumberState !is SafetyNumberState.Idle) {
+        SafetyNumberDialog(
+            chatTitle = chat.title,
+            state = safetyNumberState,
+            onRefresh = { peerId -> onOpenSafetyNumber(peerId) },
+            onCopy = { number ->
+                copyToClipboard(context, "Lucide Güvenlik Numarası", number)
+                Toast.makeText(context, "Güvenlik numarası kopyalandı (30 sn)", Toast.LENGTH_SHORT).show()
+            },
+            onDismiss = onDismissSafetyNumber,
+        )
     }
 
     val target = actionTarget
@@ -948,6 +977,129 @@ private fun EmptyChatState(chat: Chat, modifier: Modifier = Modifier) {
             textAlign = TextAlign.Center,
         )
     }
+}
+
+@Composable
+private fun SafetyNumberDialog(
+    chatTitle: String,
+    state: SafetyNumberState,
+    onRefresh: (String) -> Unit,
+    onCopy: (String) -> Unit,
+    onDismiss: () -> Unit,
+) {
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        containerColor = LucidePalette.Surface,
+        titleContentColor = LucidePalette.TextPrimary,
+        textContentColor = LucidePalette.TextPrimary,
+        shape = RoundedCornerShape(20.dp),
+        title = {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Icon(
+                    imageVector = LucideIcons.Lock,
+                    contentDescription = null,
+                    tint = LucidePalette.Accent,
+                    modifier = Modifier.size(18.dp),
+                )
+                Spacer(Modifier.width(8.dp))
+                Text(
+                    text = "Güvenlik Numarası",
+                    color = LucidePalette.TextPrimary,
+                    fontSize = 17.sp,
+                    fontWeight = FontWeight.SemiBold,
+                )
+            }
+        },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Text(
+                    text = "$chatTitle ile uçtan uca şifreleme (ML-KEM-768 + X25519 + Double Ratchet).",
+                    color = LucidePalette.TextSecondary,
+                    fontSize = 12.sp,
+                    lineHeight = 17.sp,
+                )
+                when (state) {
+                    is SafetyNumberState.Idle -> Unit
+                    is SafetyNumberState.Loading -> {
+                        Text(
+                            text = "PQ açık anahtarı doğrulanıyor...",
+                            color = LucidePalette.TextSecondary,
+                            fontSize = 13.sp,
+                        )
+                    }
+                    is SafetyNumberState.Ready -> {
+                        if (state.e2eeStatus.isNotBlank()) {
+                            Text(
+                                text = "● ${state.e2eeStatus}",
+                                color = LucidePalette.Accent,
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.Medium,
+                            )
+                        }
+                        Surface(
+                            color = LucidePalette.SurfaceVariant,
+                            shape = RoundedCornerShape(14.dp),
+                            border = BorderStroke(1.dp, LucidePalette.Outline),
+                        ) {
+                            Text(
+                                text = state.safetyNumber,
+                                color = LucidePalette.TextPrimary,
+                                fontSize = 15.sp,
+                                fontWeight = FontWeight.Medium,
+                                fontFamily = FontFamily.Monospace,
+                                lineHeight = 24.sp,
+                                textAlign = TextAlign.Center,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 12.dp, vertical = 14.dp),
+                            )
+                        }
+                        Text(
+                            text = "Bu 60 haneli numara karşı cihazdakiyle birebir aynıysa ortadaki adam (MITM) saldırısı yoktur.",
+                            color = LucidePalette.TextSecondary,
+                            fontSize = 11.sp,
+                            lineHeight = 16.sp,
+                        )
+                    }
+                    is SafetyNumberState.Error -> {
+                        if (state.e2eeStatus.isNotBlank()) {
+                            Text(
+                                text = state.e2eeStatus,
+                                color = LucidePalette.TextSecondary,
+                                fontSize = 11.sp,
+                            )
+                        }
+                        Text(
+                            text = state.message,
+                            color = LucidePalette.Error,
+                            fontSize = 12.sp,
+                            lineHeight = 17.sp,
+                        )
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            when (state) {
+                is SafetyNumberState.Ready -> {
+                    TextButton(onClick = { onCopy(state.safetyNumber) }) {
+                        Text("Kopyala", color = LucidePalette.Accent, fontWeight = FontWeight.SemiBold)
+                    }
+                }
+                is SafetyNumberState.Error -> {
+                    TextButton(onClick = { onRefresh(state.peerId) }) {
+                        Text("Tekrar Dene", color = LucidePalette.Accent, fontWeight = FontWeight.SemiBold)
+                    }
+                }
+                else -> Unit
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) {
+                Text("Kapat", color = LucidePalette.TextSecondary)
+            }
+        },
+    )
 }
 
 private fun senderColorFor(senderId: String): Color {

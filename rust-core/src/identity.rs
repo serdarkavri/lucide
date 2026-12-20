@@ -17,6 +17,10 @@ use zeroize::Zeroizing;
 pub const IDENTITY_KDF_CONTEXT: &str = "lucide-identity-ed25519-v1";
 /// Domain separation context for the local database key.
 pub const DB_KEY_KDF_CONTEXT: &str = "lucide-db-key-v1";
+/// Domain separation context for the X25519 E2EE identity key (Phase 4.2).
+pub const E2EE_X25519_KDF_CONTEXT: &str = "lucide/v1/e2ee-x25519";
+/// Domain separation context for the ML-KEM-768 PQ identity keypair (Phase 4.2).
+pub const PQ_MLKEM768_KDF_CONTEXT: &str = "lucide/v1/pq-mlkem768";
 /// Entropy size for a 12-word BIP-39 mnemonic.
 const ENTROPY_BYTES: usize = 16;
 
@@ -36,6 +40,10 @@ pub(crate) struct IdentityMaterial {
     /// 32-byte Ed25519 signing seed; doubles as the `iroh::SecretKey` seed so
     /// that `iroh::EndpointId` == Lucide `Account ID` (Faz 4).
     pub(crate) signing_seed: Zeroizing<[u8; 32]>,
+    /// 32-byte X25519 E2EE identity private key (Faz 4.2).
+    pub(crate) x25519_seed: Zeroizing<[u8; 32]>,
+    /// 64-byte deterministic seed for NIST FIPS 203 ML-KEM-768 keypair (Faz 4.2).
+    pub(crate) mlkem768_seed: Zeroizing<[u8; 64]>,
 }
 
 /// Generates a fresh random 12-word English BIP-39 recovery phrase.
@@ -89,10 +97,18 @@ pub(crate) fn derive_identity_material(phrase: &str) -> Result<IdentityMaterial,
     let signing_key = SigningKey::from_bytes(&signing_seed);
     let verifying_key = signing_key.verifying_key();
     let db_key = Zeroizing::new(blake3::derive_key(DB_KEY_KDF_CONTEXT, &seed[..]));
+    let x25519_seed = Zeroizing::new(blake3::derive_key(E2EE_X25519_KDF_CONTEXT, &seed[..]));
+    let mut mlkem768_seed = Zeroizing::new([0u8; 64]);
+    blake3::Hasher::new_derive_key(PQ_MLKEM768_KDF_CONTEXT)
+        .update(&seed[..])
+        .finalize_xof()
+        .fill(&mut *mlkem768_seed);
     Ok(IdentityMaterial {
         account_id: hex_encode(&verifying_key.to_bytes()),
         db_key,
         signing_seed,
+        x25519_seed,
+        mlkem768_seed,
     })
 }
 

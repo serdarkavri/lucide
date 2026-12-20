@@ -63,11 +63,11 @@
 - [x] AppViewModel canlı olay işleme: gelen mesaj otomatik kişi sohbeti, `QUEUED` → `DELIVERED`, `.enc` kaydı
 - [x] SettingsScreen P2P/Relay durum kartı + `DirectP2p` / `RelayOnly` seçici
 
-### Faz 4.2 — E2EE + PQ-Hybrid (SIRADA)
-- [ ] X25519 + Double Ratchet (`vodozemac`) 1-1 E2EE
-- [ ] `ml-kem` ML-KEM-768 PQ-Hybrid anahtar anlaşması (`HybridSharedSecret`)
-- [ ] Güvenlik Numarası (`safety_number`) SAS doğrulaması
-- [ ] ACK (okundu) ve çevrimdışı kuyruk / gönüllü şifreli mailbox
+### Faz 4.2 — E2EE + PQ-Hybrid (TAMAMLANDI)
+- [x] Saf Rust X25519 + ChaCha20-Poly1305 Double Ratchet 1-1 E2EE (sıra dışı paket desteği + şifreli oturum kaydı)
+- [x] `ml-kem` 0.3 NIST FIPS 203 ML-KEM-768 PQ-Hybrid anahtar anlaşması (`HybridSharedSecret`)
+- [x] 60 haneli Güvenlik Numarası (`safety_number`) SAS doğrulaması + ChatScreen doğrulama kartı
+- [x] Canlı `ReadReceipt` (çift yeşil tik) ve çevrimdışı `QUEUED` otomatik yeniden deneme
 
 ## Faz 5 — Telegram Özellikleri
 ### Faz 5.1 — iroh-gossip Grup & Kanal + Davet Kodu (TAMAMLANDI)

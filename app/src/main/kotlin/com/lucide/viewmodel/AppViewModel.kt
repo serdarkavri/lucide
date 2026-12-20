@@ -52,6 +52,14 @@ sealed interface PeerLookupState {
     data class Offline(val accountId: String) : PeerLookupState
 }
 
+/** Faz 4.2: 1-1 sohbette PQ-Hibrit E2EE Guvenlik Numarasi (SAS) dogrulama durumu. */
+sealed interface SafetyNumberState {
+    data object Idle : SafetyNumberState
+    data class Loading(val peerId: String) : SafetyNumberState
+    data class Ready(val peerId: String, val safetyNumber: String, val e2eeStatus: String) : SafetyNumberState
+    data class Error(val peerId: String, val message: String, val e2eeStatus: String) : SafetyNumberState
+}
+
 data class AppUiState(
     val initialized: Boolean = false,
     val core: CoreStatus = CoreStatus.Loading,
@@ -75,6 +83,7 @@ data class AppUiState(
     val displayName: String = "",
     val peerNames: Map<String, String> = emptyMap(),
     val peerLookup: PeerLookupState = PeerLookupState.Idle,
+    val safetyNumber: SafetyNumberState = SafetyNumberState.Idle,
 )
 
 /** Aktif klasor + arama sorgusuna gore sohbetleri suzer. */
@@ -123,6 +132,7 @@ class AppViewModel(private val application: Application) : ViewModel() {
     /** Okundu bilgisi (ReadReceipt) gonderilen gelen remoteMsgId'ler. */
     private val sentReadReceipts = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
     private var peerLookupJob: kotlinx.coroutines.Job? = null
+    private var safetyNumberJob: kotlinx.coroutines.Job? = null
 
     private val settingsPrefs =
         application.getSharedPreferences(SETTINGS_PREFS, Context.MODE_PRIVATE)
@@ -938,8 +948,71 @@ class AppViewModel(private val application: Application) : ViewModel() {
     }
 
     fun closeChat() {
+        safetyNumberJob?.cancel()
         if (_uiState.value.activeChatId != null) {
-            _uiState.update { it.copy(activeChatId = null, sendError = null) }
+            _uiState.update {
+                it.copy(
+                    activeChatId = null,
+                    sendError = null,
+                    safetyNumber = SafetyNumberState.Idle,
+                )
+            }
+        }
+    }
+
+    /** Faz 4.2: 1-1 sohbet esinin 60 haneli PQ-Hibrit SAS Guvenlik Numarasini getirir. */
+    fun loadSafetyNumber(peerId: String) {
+        val normalized = peerId.trim().lowercase()
+        if (!ACCOUNT_ID_REGEX.matches(normalized)) return
+        safetyNumberJob?.cancel()
+        _uiState.update { it.copy(safetyNumber = SafetyNumberState.Loading(normalized)) }
+        safetyNumberJob = scope.launch {
+            val result = withContext(Dispatchers.IO) {
+                val active = synchronized(nodeLock) { node }
+                    ?: return@withContext Triple<String?, String?, String>(null, "Core hazır değil", "")
+                val number = runCatching { active.safetyNumber(normalized) }
+                val status = runCatching { active.e2eeStatus(normalized) }.getOrDefault("")
+                if (number.isSuccess) {
+                    Triple(number.getOrNull(), null, status)
+                } else {
+                    val rawErr = number.exceptionOrNull()?.message.orEmpty()
+                    val friendly = if (rawErr.contains("timed out", ignoreCase = true) ||
+                        rawErr.contains("unreachable", ignoreCase = true)
+                    ) {
+                        "Eş şu an çevrimdışı. Güvenlik numarası ilk çevrimiçi temasta otomatik oluşur."
+                    } else {
+                        rawErr.ifBlank { "Güvenlik numarası alınamadı." }
+                    }
+                    Triple(null, friendly, status)
+                }
+            }
+            val (number, error, status) = result
+            _uiState.update { state ->
+                if (number != null) {
+                    state.copy(
+                        safetyNumber = SafetyNumberState.Ready(
+                            peerId = normalized,
+                            safetyNumber = number,
+                            e2eeStatus = status,
+                        ),
+                    )
+                } else {
+                    state.copy(
+                        safetyNumber = SafetyNumberState.Error(
+                            peerId = normalized,
+                            message = error ?: "Güvenlik numarası alınamadı.",
+                            e2eeStatus = status,
+                        ),
+                    )
+                }
+            }
+        }
+    }
+
+    fun clearSafetyNumber() {
+        safetyNumberJob?.cancel()
+        if (_uiState.value.safetyNumber != SafetyNumberState.Idle) {
+            _uiState.update { it.copy(safetyNumber = SafetyNumberState.Idle) }
         }
     }
 

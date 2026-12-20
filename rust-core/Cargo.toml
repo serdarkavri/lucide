@@ -21,6 +21,9 @@ blake3 = "1.8"
 getrandom = "0.4"
 zeroize = "1.9"
 chacha20poly1305 = { version = "0.11", features = ["zeroize"] }
+# Faz 4.2: Saf Rust X25519 + NIST FIPS 203 ML-KEM-768 (PQ-Hibrit E2EE + Double Ratchet)
+x25519-dalek = { version = "3.0", features = ["static_secrets", "zeroize"] }
+ml-kem = { version = "0.3", features = ["getrandom", "zeroize"] }
 # P2P transport (Faz 4): saf Rust QUIC + hole punching + şifreli relay (C/OpenSSL yok).
 # Varsayılan özellikler rustls/ring tabanlıdır; cargo-ndk aarch64-linux-android uyumludur.
 iroh = "1.7"

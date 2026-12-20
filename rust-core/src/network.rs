@@ -35,6 +35,7 @@ use iroh::Watcher as _;
 use iroh_gossip::{Event as GossipEvent, Gossip, GossipReceiver, GossipSender, TopicId};
 use tokio::task::JoinSet;
 
+use crate::e2ee::{E2eeManager, EncryptedMessage, InnerDmPayload, PreKeyBundle};
 use crate::ffi::CoreError;
 use crate::identity::{hex_decode, hex_encode};
 
@@ -155,6 +156,12 @@ enum Payload {
     ProfileResponse {
         display_name: Option<String>,
     },
+    /// Faz 4.2: Eşin X25519 + ML-KEM-768 açık anahtar paketini canlı ister.
+    PreKeyRequest,
+    /// Faz 4.2: `PreKeyRequest` yanıtı (Ed25519 imzalı zarf içinde taşınır).
+    PreKeyBundle(PreKeyBundle),
+    /// Faz 4.2: PQ-Hibrit + Double Ratchet ile uçtan uca şifrelenmiş 1-1 DM çerçevesi.
+    EncryptedDm(EncryptedMessage),
 }
 
 /// Grup/Kanal daveti (Faz 5.1): `lucide-topic://...` kodunun çözümlenmiş hali.
@@ -203,6 +210,8 @@ pub(crate) struct LucideTransport {
     topics: Mutex<HashMap<[u8; 32], Arc<TopicState>>>,
     /// Yerel görünen ad (imzalı zarf içinde karşıya taşınır; sunucu yok).
     display_name: Mutex<Option<String>>,
+    /// Faz 4.2: PQ-Hibrit (ML-KEM-768 + X25519) + Double Ratchet E2EE yöneticisi.
+    e2ee: Arc<E2eeManager>,
     closed: AtomicBool,
 }
 
@@ -236,6 +245,7 @@ impl LucideTransport {
     /// TransportMode + relay yapılandırmasına göre endpoint'i bağlar.
     pub(crate) async fn bind(
         signer: SecretKey,
+        e2ee: Arc<E2eeManager>,
         mode: TransportMode,
         custom_relays: &[String],
     ) -> Result<Arc<Self>, CoreError> {
@@ -271,7 +281,7 @@ impl LucideTransport {
             .bind()
             .await
             .map_err(|error| CoreError::Network(format!("endpoint bind failed: {error}")))?;
-        Ok(Self::from_endpoint(endpoint, signer, mode))
+        Ok(Self::from_endpoint(endpoint, signer, e2ee, mode))
     }
 
     /// Önceden bağlanmış bir endpoint üzerinden taşıma katmanını kurar
@@ -280,7 +290,12 @@ impl LucideTransport {
     /// Tek endpoint üzerinde `/lucide/dm/1` (DM bi-stream) ve
     /// `/lucide/gossip/1` (iroh-gossip yayın ağacı) `iroh::protocol::Router`
     /// ile çoklanır; endpoint'in kabul döngüsünü Router devralır.
-    fn from_endpoint(endpoint: Endpoint, signer: SecretKey, mode: TransportMode) -> Arc<Self> {
+    fn from_endpoint(
+        endpoint: Endpoint,
+        signer: SecretKey,
+        e2ee: Arc<E2eeManager>,
+        mode: TransportMode,
+    ) -> Arc<Self> {
         // Gossip aktörü kendi bağlantılarını açar; DM çerçeveleri 16 KiB kova +
         // imzaya sığacak şekilde azami yayın boyutu yükseltilir.
         let gossip = Gossip::builder()
@@ -299,6 +314,7 @@ impl LucideTransport {
             gossip: gossip.clone(),
             topics: Mutex::new(HashMap::new()),
             display_name: Mutex::new(None),
+            e2ee,
             closed: AtomicBool::new(false),
         });
         let router = Router::builder(endpoint)
@@ -372,40 +388,44 @@ impl LucideTransport {
                 "message exceeds maximum size of {MAX_PAYLOAD} bytes"
             )));
         }
+        let peer_bytes = *peer.as_bytes();
+        let conn = self.endpoint.connect(addr, DM_ALPN).await.map_err(|error| {
+            CoreError::Network(format!("peer unreachable: {error}"))
+        })?;
+        self.ensure_conn_task(&conn, peer);
+
+        // Faz 4.2: Eş ile henüz PQ-Hibrit + Double Ratchet oturumu yoksa
+        // aynı QUIC bağlantısı üzerinden canlı PreKeyBundle al ve oturumu kur.
+        if !self.e2ee.has_session(&peer_bytes) {
+            let bundle = self.fetch_prekey_bundle_on_conn(&conn, peer).await?;
+            self.e2ee.ensure_outbound_session(peer_bytes, bundle)?;
+        }
+
         let msg_id: [u8; 16] = uuid::Uuid::now_v7().into_bytes();
         let sender_name = self
             .display_name
             .lock()
             .expect("display_name lock poisoned")
             .clone();
-        let payload = match sender_name {
-            Some(name) => Payload::TextWithProfile {
-                body: text,
-                reply_to,
-                sender_name: Some(name),
-            },
-            None => Payload::Text {
-                body: text,
-                reply_to,
-            },
+        let inner = InnerDmPayload::Text {
+            body: text,
+            reply_to,
+            sender_name,
         };
+        let encrypted = self.e2ee.encrypt_dm(&peer_bytes, &inner)?;
+        let payload = Payload::EncryptedDm(encrypted);
         let payload_bytes = postcard::to_allocvec(&payload)
             .map_err(|error| CoreError::Network(format!("payload encode failed: {error}")))?;
         let envelope = EnvelopeV1 {
             version: WIRE_VERSION,
             msg_id,
             sender_id: *self.endpoint.id().as_bytes(),
-            recipient_id: *peer.as_bytes(),
+            recipient_id: peer_bytes,
             timestamp_ms: unix_ms(),
             ttl_sec,
             padded_payload: pad_payload(&payload_bytes)?,
         };
         let frame = self.seal_frame(&envelope)?;
-
-        let conn = self.endpoint.connect(addr, DM_ALPN).await.map_err(|error| {
-            CoreError::Network(format!("peer unreachable: {error}"))
-        })?;
-        self.ensure_conn_task(&conn, peer);
         let (mut send, mut recv) = conn.open_bi().await.map_err(|error| {
             CoreError::Network(format!("stream open failed: {error}"))
         })?;
@@ -455,24 +475,33 @@ impl LucideTransport {
         let target_msg_id = hex_decode::<16>(msg_id_hex.trim()).ok_or_else(|| {
             CoreError::Network(format!("invalid msg_id: {msg_id_hex}"))
         })?;
-        let payload_bytes = postcard::to_allocvec(&Payload::ReadReceipt { target_msg_id })
-            .map_err(|error| CoreError::Network(format!("read receipt encode failed: {error}")))?;
-        let envelope = EnvelopeV1 {
-            version: WIRE_VERSION,
-            msg_id: uuid::Uuid::now_v7().into_bytes(),
-            sender_id: *self.endpoint.id().as_bytes(),
-            recipient_id: *peer.as_bytes(),
-            timestamp_ms: unix_ms(),
-            ttl_sec: 0,
-            padded_payload: pad_payload(&payload_bytes)?,
-        };
-        let frame = self.seal_frame(&envelope)?;
         let conn = self
             .endpoint
             .connect(EndpointAddr::new(peer), DM_ALPN)
             .await
             .map_err(|error| CoreError::Network(format!("peer unreachable: {error}")))?;
         self.ensure_conn_task(&conn, peer);
+        let peer_bytes = *peer.as_bytes();
+        let payload = if self.e2ee.has_session(&peer_bytes) {
+            let enc = self
+                .e2ee
+                .encrypt_dm(&peer_bytes, &InnerDmPayload::ReadReceipt { target_msg_id })?;
+            Payload::EncryptedDm(enc)
+        } else {
+            Payload::ReadReceipt { target_msg_id }
+        };
+        let payload_bytes = postcard::to_allocvec(&payload)
+            .map_err(|error| CoreError::Network(format!("read receipt encode failed: {error}")))?;
+        let envelope = EnvelopeV1 {
+            version: WIRE_VERSION,
+            msg_id: uuid::Uuid::now_v7().into_bytes(),
+            sender_id: *self.endpoint.id().as_bytes(),
+            recipient_id: peer_bytes,
+            timestamp_ms: unix_ms(),
+            ttl_sec: 0,
+            padded_payload: pad_payload(&payload_bytes)?,
+        };
+        let frame = self.seal_frame(&envelope)?;
         let (mut send, mut recv) = conn
             .open_bi()
             .await
@@ -540,6 +569,87 @@ impl LucideTransport {
         match decode_payload(&reply_envelope)? {
             Payload::ProfileResponse { display_name } => Ok(sanitize_display_name(display_name)),
             _ => Err(CoreError::Network("unexpected profile reply".to_string())),
+        }
+    }
+
+    /// Faz 4.2: Açık QUIC bağlantısı üzerinden eşin Ed25519-imzalı X25519 + ML-KEM-768
+    /// PreKey paketini ister ve doğrular.
+    async fn fetch_prekey_bundle_on_conn(
+        self: &Arc<Self>,
+        conn: &Connection,
+        peer: EndpointId,
+    ) -> Result<PreKeyBundle, CoreError> {
+        let payload_bytes = postcard::to_allocvec(&Payload::PreKeyRequest)
+            .map_err(|error| CoreError::Network(format!("prekey request encode failed: {error}")))?;
+        let envelope = EnvelopeV1 {
+            version: WIRE_VERSION,
+            msg_id: uuid::Uuid::now_v7().into_bytes(),
+            sender_id: *self.endpoint.id().as_bytes(),
+            recipient_id: *peer.as_bytes(),
+            timestamp_ms: unix_ms(),
+            ttl_sec: 0,
+            padded_payload: pad_payload(&payload_bytes)?,
+        };
+        let frame = self.seal_frame(&envelope)?;
+        let (mut send, mut recv) = conn
+            .open_bi()
+            .await
+            .map_err(|error| CoreError::Network(format!("prekey stream open failed: {error}")))?;
+        send.write_all(&frame)
+            .await
+            .map_err(|error| CoreError::Network(format!("prekey request send failed: {error}")))?;
+        send.finish()
+            .map_err(|error| CoreError::Network(format!("prekey stream finish failed: {error}")))?;
+        let reply_frame = recv
+            .read_to_end(MAX_FRAME)
+            .await
+            .map_err(|error| CoreError::Network(format!("prekey response failed: {error}")))?;
+        let reply_envelope = self.verify_frame(&reply_frame)?;
+        if reply_envelope.sender_id != *peer.as_bytes() {
+            return Err(CoreError::Network("prekey sender mismatch".to_string()));
+        }
+        match decode_payload(&reply_envelope)? {
+            Payload::PreKeyBundle(bundle) => {
+                self.e2ee.store_peer_bundle(*peer.as_bytes(), bundle.clone())?;
+                Ok(bundle)
+            }
+            _ => Err(CoreError::Network("unexpected prekey reply".to_string())),
+        }
+    }
+
+    /// Faz 4.2: 60 haneli PQ-Hibrit SAS Güvenlik Numarasını döndürür.
+    /// Eşin PQ anahtarı önbellekte yoksa canlı `/lucide/dm/1` üzerinden çeker.
+    pub(crate) async fn safety_number(self: &Arc<Self>, peer_id: &str) -> Result<String, CoreError> {
+        if self.closed.load(Ordering::Acquire) {
+            return Err(CoreError::Network("transport is closed".to_string()));
+        }
+        let peer = parse_endpoint_id(peer_id)?;
+        if peer == self.endpoint.id() {
+            return Err(CoreError::InvalidConfig(
+                "cannot compute safety number with own account id".to_string(),
+            ));
+        }
+        let peer_bytes = *peer.as_bytes();
+        if let Some(cached) = self.e2ee.safety_number_cached(&peer_bytes) {
+            return Ok(cached);
+        }
+        let conn = self
+            .endpoint
+            .connect(EndpointAddr::new(peer), DM_ALPN)
+            .await
+            .map_err(|error| CoreError::Network(format!("peer unreachable: {error}")))?;
+        self.ensure_conn_task(&conn, peer);
+        let _ = self.fetch_prekey_bundle_on_conn(&conn, peer).await?;
+        self.e2ee
+            .safety_number_cached(&peer_bytes)
+            .ok_or_else(|| CoreError::Crypto("safety number unavailable".to_string()))
+    }
+
+    /// Faz 4.2: Eş için PQ-Hibrit E2EE oturum durum özeti.
+    pub(crate) fn e2ee_status(&self, peer_id: &str) -> String {
+        match parse_endpoint_id(peer_id) {
+            Ok(peer) => self.e2ee.status_for_peer(peer.as_bytes()),
+            Err(_) => "Geçersiz Account ID".to_string(),
         }
     }
 
@@ -957,6 +1067,60 @@ impl LucideTransport {
                 }
             }
             Ok(Payload::ProfileResponse { .. }) => {}
+            Ok(Payload::PreKeyRequest) => {
+                let bundle = self.e2ee.local_bundle();
+                let reply = EnvelopeV1 {
+                    version: WIRE_VERSION,
+                    msg_id: uuid::Uuid::now_v7().into_bytes(),
+                    sender_id: *self.endpoint.id().as_bytes(),
+                    recipient_id: envelope.sender_id,
+                    timestamp_ms: unix_ms(),
+                    ttl_sec: 0,
+                    padded_payload: match postcard::to_allocvec(&Payload::PreKeyBundle(bundle)) {
+                        Ok(bytes) => match pad_payload(&bytes) {
+                            Ok(padded) => padded,
+                            Err(_) => return,
+                        },
+                        Err(_) => return,
+                    },
+                };
+                if let Ok(frame) = self.seal_frame(&reply) {
+                    let _ = send.write_all(&frame).await;
+                    let _ = send.finish();
+                }
+            }
+            Ok(Payload::PreKeyBundle(_)) => {}
+            Ok(Payload::EncryptedDm(encrypted)) => {
+                match self.e2ee.decrypt_dm(&envelope.sender_id, &encrypted) {
+                    Ok(InnerDmPayload::Text {
+                        body,
+                        reply_to,
+                        sender_name,
+                    }) => {
+                        self.emit_dm_and_ack(
+                            &envelope,
+                            body,
+                            reply_to,
+                            sanitize_display_name(sender_name),
+                            send,
+                        )
+                        .await;
+                    }
+                    Ok(InnerDmPayload::ReadReceipt { target_msg_id }) => {
+                        self.emit(ChatEvent::ReadReceived {
+                            sender_id: hex_encode(&envelope.sender_id),
+                            msg_id: hex_encode(&target_msg_id),
+                        });
+                        let _ = send.finish();
+                    }
+                    Err(error) => {
+                        self.emit(ChatEvent::Error {
+                            message: format!("E2EE decryption failed: {error}"),
+                        });
+                        let _ = send.finish();
+                    }
+                }
+            }
             Err(_) => {}
         }
     }
@@ -1286,7 +1450,8 @@ mod tests {
             .bind()
             .await
             .expect("endpoint bind");
-        let transport = LucideTransport::from_endpoint(endpoint, signer, TransportMode::DirectP2p);
+        let e2ee = Arc::new(E2eeManager::new(None, &material).expect("e2ee manager"));
+        let transport = LucideTransport::from_endpoint(endpoint, signer, e2ee, TransportMode::DirectP2p);
         let events = Arc::new(StdMutex::new(Vec::new()));
         transport.set_listener(Box::new(RecordingListener(events.clone())));
         (transport, events)
@@ -1328,8 +1493,10 @@ mod tests {
             .expect("endpoint bind");
         lookup_b.set_endpoint_info(endpoint_a.addr());
 
-        let alice = LucideTransport::from_endpoint(endpoint_a, signer_a, TransportMode::DirectP2p);
-        let bob = LucideTransport::from_endpoint(endpoint_b, signer_b, TransportMode::DirectP2p);
+        let e2ee_a = Arc::new(E2eeManager::new(None, &material_a).expect("e2ee a"));
+        let e2ee_b = Arc::new(E2eeManager::new(None, &material_b).expect("e2ee b"));
+        let alice = LucideTransport::from_endpoint(endpoint_a, signer_a, e2ee_a, TransportMode::DirectP2p);
+        let bob = LucideTransport::from_endpoint(endpoint_b, signer_b, e2ee_b, TransportMode::DirectP2p);
         let alice_events = Arc::new(StdMutex::new(Vec::new()));
         let bob_events = Arc::new(StdMutex::new(Vec::new()));
         alice.set_listener(Box::new(RecordingListener(alice_events.clone())));
