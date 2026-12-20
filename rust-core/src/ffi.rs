@@ -16,7 +16,7 @@ use zeroize::Zeroizing;
 
 use crate::network::{
     core_runtime, parse_topic_invite, ChatEventListener, LucideTransport, TopicInvite,
-    TransportMode, SEND_TIMEOUT,
+    TransportMode, LOOKUP_TIMEOUT, SEND_TIMEOUT,
 };
 
 /// ChaCha20-Poly1305 nonce length in bytes (96-bit random nonce).
@@ -133,6 +133,16 @@ impl LucideNode {
     /// Sets the local zero-server display name carried inside Ed25519-signed messages.
     pub fn set_display_name(&self, name: Option<String>) -> Result<(), CoreError> {
         self.transport.set_display_name(name)
+    }
+
+    /// Queries a peer's signed display name live over `/lucide/dm/1` when adding a contact.
+    pub fn lookup_peer_name(&self, peer_id: String) -> Result<Option<String>, CoreError> {
+        let transport = self.transport.clone();
+        core_runtime()
+            .block_on(async move {
+                tokio::time::timeout(LOOKUP_TIMEOUT, transport.fetch_peer_profile(&peer_id)).await
+            })
+            .map_err(|_| CoreError::Network("peer lookup timed out".to_string()))?
     }
 
     /// Opens a live QUIC connection to `peer_id` (64 hex Account ID), sends the

@@ -44,6 +44,14 @@ sealed interface CoreStatus {
     data class Error(val message: String) : CoreStatus
 }
 
+/** Kisi eklerken 64 hex Account ID icin canli P2P profil onizleme durumu. */
+sealed interface PeerLookupState {
+    data object Idle : PeerLookupState
+    data class Loading(val accountId: String) : PeerLookupState
+    data class Found(val accountId: String, val displayName: String?) : PeerLookupState
+    data class Offline(val accountId: String) : PeerLookupState
+}
+
 data class AppUiState(
     val initialized: Boolean = false,
     val core: CoreStatus = CoreStatus.Loading,
@@ -66,6 +74,7 @@ data class AppUiState(
     val sendError: String? = null,
     val displayName: String = "",
     val peerNames: Map<String, String> = emptyMap(),
+    val peerLookup: PeerLookupState = PeerLookupState.Idle,
 )
 
 /** Aktif klasor + arama sorgusuna gore sohbetleri suzer. */
@@ -113,6 +122,7 @@ class AppViewModel(private val application: Application) : ViewModel() {
     private val inFlightMessageIds = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
     /** Okundu bilgisi (ReadReceipt) gonderilen gelen remoteMsgId'ler. */
     private val sentReadReceipts = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
+    private var peerLookupJob: kotlinx.coroutines.Job? = null
 
     private val settingsPrefs =
         application.getSharedPreferences(SETTINGS_PREFS, Context.MODE_PRIVATE)
@@ -583,11 +593,77 @@ class AppViewModel(private val application: Application) : ViewModel() {
     }
 
     fun openCreateDialog() {
-        _uiState.update { it.copy(createDialogVisible = true, createError = null) }
+        peerLookupJob?.cancel()
+        _uiState.update {
+            it.copy(
+                createDialogVisible = true,
+                createError = null,
+                peerLookup = PeerLookupState.Idle,
+            )
+        }
     }
 
     fun dismissCreateDialog() {
-        _uiState.update { it.copy(createDialogVisible = false, createError = null) }
+        peerLookupJob?.cancel()
+        _uiState.update {
+            it.copy(
+                createDialogVisible = false,
+                createError = null,
+                peerLookup = PeerLookupState.Idle,
+            )
+        }
+    }
+
+    /** Kisi ekleme ekraninda 64 hex Account ID girildiginde karsi cihazin gorunen adini canli sorgular. */
+    fun lookupPeerProfile(rawAccountId: String) {
+        val normalized = rawAccountId.trim().lowercase()
+        val ownId = (_uiState.value.core as? CoreStatus.Ready)?.accountId
+        if (!ACCOUNT_ID_REGEX.matches(normalized) || normalized.equals(ownId, ignoreCase = true)) {
+            peerLookupJob?.cancel()
+            if (_uiState.value.peerLookup != PeerLookupState.Idle) {
+                _uiState.update { it.copy(peerLookup = PeerLookupState.Idle) }
+            }
+            return
+        }
+        peerLookupJob?.cancel()
+        _uiState.update { it.copy(peerLookup = PeerLookupState.Loading(normalized)) }
+        peerLookupJob = scope.launch {
+            val outcome = withContext(Dispatchers.IO) {
+                runCatching {
+                    val active = synchronized(nodeLock) { node }
+                        ?: throw IllegalStateException("Core hazır değil")
+                    active.lookupPeerName(normalized)
+                }
+            }
+            outcome.onSuccess { remoteName ->
+                val cleaned = remoteName?.trim()?.removePrefix("@")?.trim()?.take(24)?.ifEmpty { null }
+                _uiState.update { state ->
+                    val updatedNames = if (cleaned != null) {
+                        state.peerNames + (normalized to cleaned)
+                    } else {
+                        state.peerNames
+                    }
+                    val resolved = if (cleaned != null) {
+                        LocalChatStore.resolvePeerLabel(
+                            accountId = normalized,
+                            peerNames = updatedNames,
+                            ownAccountId = ownId,
+                            ownDisplayName = state.displayName.ifBlank { null },
+                        )
+                    } else {
+                        null
+                    }
+                    state.copy(
+                        peerNames = updatedNames,
+                        peerLookup = PeerLookupState.Found(normalized, resolved),
+                    )
+                }
+            }.onFailure {
+                _uiState.update { state ->
+                    state.copy(peerLookup = PeerLookupState.Offline(normalized))
+                }
+            }
+        }
     }
 
     fun clearCreateError() {
@@ -634,7 +710,19 @@ class AppViewModel(private val application: Application) : ViewModel() {
             return
         }
 
-        val chat = buildChat(kind, input)
+        val baseChat = buildChat(kind, input)
+        val chat = if (kind == ChatKind.CONTACT && baseChat.accountId != null && current.peerNames.containsKey(baseChat.accountId)) {
+            baseChat.copy(
+                title = LocalChatStore.resolvePeerLabel(
+                    accountId = baseChat.accountId,
+                    peerNames = current.peerNames,
+                    ownAccountId = currentSenderId(),
+                    ownDisplayName = current.displayName.ifBlank { null },
+                ),
+            )
+        } else {
+            baseChat
+        }
         val saved = current.chats.firstOrNull { it.kind == ChatKind.SAVED }
         val others = current.chats.filter { it.kind != ChatKind.SAVED }
         val updatedChats = listOfNotNull(saved, chat) + others

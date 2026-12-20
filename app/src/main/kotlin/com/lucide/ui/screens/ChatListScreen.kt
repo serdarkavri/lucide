@@ -56,6 +56,7 @@ import com.lucide.ui.theme.LucideIcons
 import com.lucide.ui.theme.LucidePalette
 import com.lucide.viewmodel.AppUiState
 import com.lucide.viewmodel.CoreStatus
+import com.lucide.viewmodel.PeerLookupState
 import com.lucide.viewmodel.visibleChats
 import java.text.SimpleDateFormat
 import java.util.Calendar
@@ -72,6 +73,7 @@ fun ChatListScreen(
     onClearCreateError: () -> Unit,
     onCreateChat: (ChatKind, String) -> Unit,
     onJoinInvite: (String) -> Unit,
+    onLookupPeer: (String) -> Unit = {},
     onOpenSettings: () -> Unit,
     onRetryCore: () -> Unit,
     onOpenChat: (String) -> Unit,
@@ -248,8 +250,10 @@ fun ChatListScreen(
     if (state.createDialogVisible) {
         CreateChatDialog(
             error = state.createError,
+            peerLookup = state.peerLookup,
             onDismiss = onDismissCreate,
             onClearError = onClearCreateError,
+            onLookupPeer = onLookupPeer,
             onCreate = onCreateChat,
             onJoinInvite = onJoinInvite,
         )
@@ -487,8 +491,10 @@ private fun CoreErrorState(message: String, onRetry: () -> Unit) {
 @Composable
 private fun CreateChatDialog(
     error: String?,
+    peerLookup: PeerLookupState,
     onDismiss: () -> Unit,
     onClearError: () -> Unit,
+    onLookupPeer: (String) -> Unit,
     onCreate: (ChatKind, String) -> Unit,
     onJoinInvite: (String) -> Unit,
 ) {
@@ -531,6 +537,7 @@ private fun CreateChatDialog(
                                     inviteMode = false
                                     input = ""
                                     onClearError()
+                                    onLookupPeer("")
                                 }
                                 .padding(vertical = 10.dp),
                             contentAlignment = Alignment.Center,
@@ -553,6 +560,7 @@ private fun CreateChatDialog(
                                 inviteMode = true
                                 input = ""
                                 onClearError()
+                                onLookupPeer("")
                             }
                             .padding(vertical = 10.dp),
                         contentAlignment = Alignment.Center,
@@ -587,6 +595,9 @@ private fun CreateChatDialog(
                     onValueChange = { value ->
                         input = value
                         onClearError()
+                        if (!inviteMode && kind == ChatKind.CONTACT) {
+                            onLookupPeer(value)
+                        }
                     },
                     modifier = Modifier.fillMaxWidth(),
                     placeholder = {
@@ -615,12 +626,49 @@ private fun CreateChatDialog(
                     ),
                 )
                 if (!inviteMode && kind == ChatKind.CONTACT && error == null) {
-                    Spacer(Modifier.height(6.dp))
-                    Text(
-                        text = "Kişinin 64 karakterlik Lucide Account ID'si.",
-                        color = LucidePalette.TextSecondary,
-                        fontSize = 11.sp,
-                    )
+                    Spacer(Modifier.height(8.dp))
+                    when (peerLookup) {
+                        PeerLookupState.Idle -> Text(
+                            text = "Kişinin 64 karakterlik Lucide Account ID'si.",
+                            color = LucidePalette.TextSecondary,
+                            fontSize = 11.sp,
+                        )
+                        is PeerLookupState.Loading -> Text(
+                            text = "Kullanıcı adı P2P üzerinden sorgulanıyor…",
+                            color = LucidePalette.TextSecondary,
+                            fontSize = 12.sp,
+                        )
+                        is PeerLookupState.Found -> Row(verticalAlignment = Alignment.CenterVertically) {
+                            Box(
+                                modifier = Modifier
+                                    .size(7.dp)
+                                    .clip(CircleShape)
+                                    .background(LucidePalette.Accent),
+                            )
+                            Spacer(Modifier.width(7.dp))
+                            Text(
+                                text = peerLookup.displayName?.let { "$it · çevrimiçi" }
+                                    ?: "Çevrimiçi · kullanıcı adı ayarlanmamış",
+                                color = LucidePalette.Accent,
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.SemiBold,
+                            )
+                        }
+                        is PeerLookupState.Offline -> Row(verticalAlignment = Alignment.CenterVertically) {
+                            Box(
+                                modifier = Modifier
+                                    .size(7.dp)
+                                    .clip(CircleShape)
+                                    .background(LucidePalette.TextSecondary),
+                            )
+                            Spacer(Modifier.width(7.dp))
+                            Text(
+                                text = "Çevrimdışı — yine de ekleyebilirsiniz",
+                                color = LucidePalette.TextSecondary,
+                                fontSize = 12.sp,
+                            )
+                        }
+                    }
                 }
                 if (inviteMode && error == null) {
                     Spacer(Modifier.height(6.dp))

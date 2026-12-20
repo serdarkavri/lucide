@@ -54,6 +54,8 @@ const SIGNATURE_LEN: usize = 64;
 const MAX_PAYLOAD: usize = 16_384;
 /// Timeout for the whole send + DeliveryAck round trip.
 pub(crate) const SEND_TIMEOUT: Duration = Duration::from_secs(20);
+/// Timeout for live peer profile preview lookup when adding a contact.
+pub(crate) const LOOKUP_TIMEOUT: Duration = Duration::from_secs(7);
 
 /// IP gizliliği / hız taşıma modları.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
@@ -146,6 +148,12 @@ enum Payload {
         body: String,
         reply_to: Option<[u8; 16]>,
         sender_name: Option<String>,
+    },
+    /// Kişi eklerken karşı cihazın imzalı görünen adını canlı sorgular.
+    ProfileRequest,
+    /// `ProfileRequest` yanıtı: karşı cihazın mevcut görünen adı.
+    ProfileResponse {
+        display_name: Option<String>,
     },
 }
 
@@ -476,6 +484,63 @@ impl LucideTransport {
             .map_err(|error| CoreError::Network(format!("stream finish failed: {error}")))?;
         let _ = recv.read_to_end(64).await;
         Ok(())
+    }
+
+    /// Kişi eklerken karşı cihazdan canlı, Ed25519 imzalı görünen adını sorgular.
+    pub(crate) async fn fetch_peer_profile(
+        self: &Arc<Self>,
+        peer_id: &str,
+    ) -> Result<Option<String>, CoreError> {
+        if self.closed.load(Ordering::Acquire) {
+            return Err(CoreError::Network("transport is closed".to_string()));
+        }
+        let peer = parse_endpoint_id(peer_id)?;
+        if peer == self.endpoint.id() {
+            return Ok(self
+                .display_name
+                .lock()
+                .expect("display_name lock poisoned")
+                .clone());
+        }
+        let payload_bytes = postcard::to_allocvec(&Payload::ProfileRequest)
+            .map_err(|error| CoreError::Network(format!("profile request encode failed: {error}")))?;
+        let envelope = EnvelopeV1 {
+            version: WIRE_VERSION,
+            msg_id: uuid::Uuid::now_v7().into_bytes(),
+            sender_id: *self.endpoint.id().as_bytes(),
+            recipient_id: *peer.as_bytes(),
+            timestamp_ms: unix_ms(),
+            ttl_sec: 0,
+            padded_payload: pad_payload(&payload_bytes)?,
+        };
+        let frame = self.seal_frame(&envelope)?;
+        let conn = self
+            .endpoint
+            .connect(EndpointAddr::new(peer), DM_ALPN)
+            .await
+            .map_err(|error| CoreError::Network(format!("peer unreachable: {error}")))?;
+        self.ensure_conn_task(&conn, peer);
+        let (mut send, mut recv) = conn
+            .open_bi()
+            .await
+            .map_err(|error| CoreError::Network(format!("stream open failed: {error}")))?;
+        send.write_all(&frame)
+            .await
+            .map_err(|error| CoreError::Network(format!("profile request send failed: {error}")))?;
+        send.finish()
+            .map_err(|error| CoreError::Network(format!("stream finish failed: {error}")))?;
+        let reply_frame = recv
+            .read_to_end(MAX_FRAME)
+            .await
+            .map_err(|error| CoreError::Network(format!("profile response failed: {error}")))?;
+        let reply_envelope = self.verify_frame(&reply_frame)?;
+        if reply_envelope.sender_id != *peer.as_bytes() {
+            return Err(CoreError::Network("profile sender mismatch".to_string()));
+        }
+        match decode_payload(&reply_envelope)? {
+            Payload::ProfileResponse { display_name } => Ok(sanitize_display_name(display_name)),
+            _ => Err(CoreError::Network("unexpected profile reply".to_string())),
+        }
     }
 
     /// Android ağ geçişlerinde `Endpoint::network_change()` çağrısını iletir.
@@ -863,6 +928,35 @@ impl LucideTransport {
                 });
                 let _ = send.finish();
             }
+            Ok(Payload::ProfileRequest) => {
+                let display_name = self
+                    .display_name
+                    .lock()
+                    .expect("display_name lock poisoned")
+                    .clone();
+                let reply = EnvelopeV1 {
+                    version: WIRE_VERSION,
+                    msg_id: uuid::Uuid::now_v7().into_bytes(),
+                    sender_id: *self.endpoint.id().as_bytes(),
+                    recipient_id: envelope.sender_id,
+                    timestamp_ms: unix_ms(),
+                    ttl_sec: 0,
+                    padded_payload: match postcard::to_allocvec(&Payload::ProfileResponse {
+                        display_name,
+                    }) {
+                        Ok(bytes) => match pad_payload(&bytes) {
+                            Ok(padded) => padded,
+                            Err(_) => return,
+                        },
+                        Err(_) => return,
+                    },
+                };
+                if let Ok(frame) = self.seal_frame(&reply) {
+                    let _ = send.write_all(&frame).await;
+                    let _ = send.finish();
+                }
+            }
+            Ok(Payload::ProfileResponse { .. }) => {}
             Err(_) => {}
         }
     }

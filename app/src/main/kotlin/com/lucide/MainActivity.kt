@@ -150,6 +150,7 @@ class MainActivity : ComponentActivity() {
                         onClearCreateError = viewModel::clearCreateError,
                         onCreateChat = viewModel::createChat,
                         onJoinInvite = viewModel::joinByInvite,
+                        onLookupPeer = viewModel::lookupPeerProfile,
                         onOpenSettings = viewModel::openSettings,
                         onRetryCore = viewModel::retryCore,
                         onOpenChat = viewModel::openChat,
