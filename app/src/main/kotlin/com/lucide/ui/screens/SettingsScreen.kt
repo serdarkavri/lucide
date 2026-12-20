@@ -73,6 +73,8 @@ fun SettingsScreen(
     onRetryCore: () -> Unit,
     secureScreenEnabled: Boolean,
     onToggleSecureScreen: (Boolean) -> Unit,
+    presenceEnabled: Boolean = true,
+    onTogglePresence: (Boolean) -> Unit = {},
     displayName: String = "",
     onSaveDisplayName: (String) -> Unit = {},
     serviceNodes: List<String> = emptyList(),
@@ -700,6 +702,41 @@ fun SettingsScreen(
                         Switch(
                             checked = secureScreenEnabled,
                             onCheckedChange = onToggleSecureScreen,
+                        )
+                    }
+                }
+
+                Spacer(Modifier.height(14.dp))
+
+                Surface(
+                    modifier = Modifier.fillMaxWidth(),
+                    color = LucidePalette.Surface,
+                    shape = RoundedCornerShape(18.dp),
+                    border = BorderStroke(1.dp, LucidePalette.Outline),
+                ) {
+                    Row(
+                        modifier = Modifier.padding(16.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = "Yazıyor ve Çevrimiçi Durumu",
+                                color = LucidePalette.TextPrimary,
+                                fontSize = 15.sp,
+                                fontWeight = FontWeight.SemiBold,
+                            )
+                            Spacer(Modifier.height(2.dp))
+                            Text(
+                                text = "Açıkken 1-1 sohbetlerde şifreli 'yazıyor…' göstergesi ve aktif P2P bağlantı durumu paylaşılır.",
+                                color = LucidePalette.TextSecondary,
+                                fontSize = 12.sp,
+                                lineHeight = 17.sp,
+                            )
+                        }
+                        Spacer(Modifier.width(8.dp))
+                        Switch(
+                            checked = presenceEnabled,
+                            onCheckedChange = onTogglePresence,
                         )
                     }
                 }

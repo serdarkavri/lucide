@@ -14,8 +14,10 @@ import com.lucide.data.LocalState
 import com.lucide.data.MessageStatus
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -92,6 +94,10 @@ data class AppUiState(
     val restoreError: String? = null,
     val restoreSuccess: Boolean = false,
     val secureScreenEnabled: Boolean = true,
+    val presenceEnabled: Boolean = true,
+    val onlinePeers: Set<String> = emptySet(),
+    val lastSeenPeers: Map<String, Long> = emptyMap(),
+    val typingPeers: Set<String> = emptySet(),
     val transportMode: TransportMode = TransportMode.DIRECT_P2P,
     val sendError: String? = null,
     val displayName: String = "",
@@ -151,8 +157,12 @@ class AppViewModel(private val application: Application) : ViewModel() {
     private val inFlightMessageIds = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
     /** Okundu bilgisi (ReadReceipt) gonderilen gelen remoteMsgId'ler. */
     private val sentReadReceipts = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
-    private var peerLookupJob: kotlinx.coroutines.Job? = null
-    private var safetyNumberJob: kotlinx.coroutines.Job? = null
+    private var peerLookupJob: Job? = null
+    private var safetyNumberJob: Job? = null
+    private val remoteTypingJobs = mutableMapOf<String, Job>()
+    private var outboundTypingStopJob: Job? = null
+    private var outboundTypingPeer: String? = null
+    private var lastTypingSentMs: Long = 0L
 
     private val settingsPrefs =
         application.getSharedPreferences(SETTINGS_PREFS, Context.MODE_PRIVATE)
@@ -160,6 +170,7 @@ class AppViewModel(private val application: Application) : ViewModel() {
     private val _uiState = MutableStateFlow(
         AppUiState(
             secureScreenEnabled = settingsPrefs.getBoolean(KEY_SECURE_SCREEN, true),
+            presenceEnabled = settingsPrefs.getBoolean(KEY_PRESENCE_ENABLED, true),
             transportMode = settingsPrefs.getString(KEY_TRANSPORT_MODE, null)
                 ?.let { runCatching { TransportMode.valueOf(it) }.getOrNull() }
                 ?: TransportMode.DIRECT_P2P,
@@ -340,6 +351,9 @@ class AppViewModel(private val application: Application) : ViewModel() {
     private suspend fun handleCoreEvent(event: ChatEvent) {
         when (event) {
             is ChatEvent.MessageReceived -> {
+                handleRemoteTyping(event.senderId, false)
+                val senderKey = event.senderId.lowercase()
+                _uiState.update { it.copy(onlinePeers = it.onlinePeers + senderKey) }
                 if (remoteMsgIds.containsKey(event.msgId)) return
                 val current = _uiState.value
                 val existing = current.chats.firstOrNull {
@@ -387,6 +401,9 @@ class AppViewModel(private val application: Application) : ViewModel() {
                 retryQueuedForChat(chat.id)
             }
             is ChatEvent.BlobMessageReceived -> {
+                handleRemoteTyping(event.senderId, false)
+                val senderKey = event.senderId.lowercase()
+                _uiState.update { it.copy(onlinePeers = it.onlinePeers + senderKey) }
                 if (remoteMsgIds.containsKey(event.msgId)) return
                 val current = _uiState.value
                 val existing = current.chats.firstOrNull {
@@ -508,10 +525,36 @@ class AppViewModel(private val application: Application) : ViewModel() {
                     targetRemoteMsgId = event.targetMsgId,
                 )
             }
+            is ChatEvent.TypingReceived -> {
+                handleRemoteTyping(event.senderId, event.active)
+            }
             is ChatEvent.PeerStatusChanged -> {
-                refreshP2pStatus()
-                if (event.online) {
-                    _uiState.value.activeChatId?.let { retryQueuedForChat(it) }
+                val ownId = (_uiState.value.core as? CoreStatus.Ready)?.accountId
+                if (ownId != null && event.peerId.equals(ownId, ignoreCase = true)) {
+                    refreshP2pStatus()
+                    if (event.online) {
+                        _uiState.value.activeChatId?.let { retryQueuedForChat(it) }
+                    }
+                } else {
+                    val peerKey = event.peerId.lowercase()
+                    _uiState.update { state ->
+                        if (event.online) {
+                            state.copy(onlinePeers = state.onlinePeers + peerKey)
+                        } else {
+                            remoteTypingJobs.remove(peerKey)?.cancel()
+                            state.copy(
+                                onlinePeers = state.onlinePeers - peerKey,
+                                typingPeers = state.typingPeers - peerKey,
+                                lastSeenPeers = state.lastSeenPeers + (peerKey to System.currentTimeMillis()),
+                            )
+                        }
+                    }
+                    if (event.online) {
+                        val active = _uiState.value.chats.firstOrNull { it.id == _uiState.value.activeChatId }
+                        if (active?.accountId.equals(peerKey, ignoreCase = true)) {
+                            retryQueuedForChat(active!!.id)
+                        }
+                    }
                 }
             }
             is ChatEvent.Error -> {
@@ -620,6 +663,89 @@ class AppViewModel(private val application: Application) : ViewModel() {
         if (_uiState.value.secureScreenEnabled == enabled) return
         settingsPrefs.edit().putBoolean(KEY_SECURE_SCREEN, enabled).apply()
         _uiState.update { it.copy(secureScreenEnabled = enabled) }
+    }
+
+    /** Faz 7.2: Yazıyor göstergesi ve canlı çevrimiçi durum paylaşımını açar/kapatır. */
+    fun setPresenceEnabled(enabled: Boolean) {
+        if (_uiState.value.presenceEnabled == enabled) return
+        settingsPrefs.edit().putBoolean(KEY_PRESENCE_ENABLED, enabled).apply()
+        if (!enabled) {
+            stopOutboundTyping()
+        }
+        _uiState.update { it.copy(presenceEnabled = enabled) }
+    }
+
+    private fun handleRemoteTyping(senderId: String, active: Boolean) {
+        val peerKey = senderId.lowercase()
+        remoteTypingJobs.remove(peerKey)?.cancel()
+        if (active) {
+            _uiState.update {
+                it.copy(
+                    typingPeers = it.typingPeers + peerKey,
+                    onlinePeers = it.onlinePeers + peerKey,
+                )
+            }
+            remoteTypingJobs[peerKey] = scope.launch {
+                delay(6_000L)
+                remoteTypingJobs.remove(peerKey)
+                _uiState.update { it.copy(typingPeers = it.typingPeers - peerKey) }
+            }
+        } else {
+            _uiState.update { it.copy(typingPeers = it.typingPeers - peerKey) }
+        }
+    }
+
+    /** Faz 7.2: 1-1 sohbet yazma kutusu değiştikçe kısıtlı (throttled) şifreli yazıyor sinyali yollar. */
+    fun onComposerTextChanged(chatId: String, text: String) {
+        if (!_uiState.value.presenceEnabled) return
+        val chat = _uiState.value.chats.firstOrNull { it.id == chatId } ?: return
+        if (chat.kind != ChatKind.CONTACT) return
+        val peerId = chat.accountId?.takeIf { it.isNotBlank() }?.lowercase() ?: return
+        if (text.isBlank()) {
+            stopOutboundTyping()
+            return
+        }
+        val now = System.currentTimeMillis()
+        if (outboundTypingPeer != peerId || now - lastTypingSentMs >= 3_500L) {
+            outboundTypingPeer = peerId
+            lastTypingSentMs = now
+            scope.launch(Dispatchers.IO) {
+                val active = synchronized(nodeLock) { node } ?: return@launch
+                runCatching { active.sendTyping(peerId, true) }
+            }
+        }
+        outboundTypingStopJob?.cancel()
+        outboundTypingStopJob = scope.launch {
+            delay(4_000L)
+            stopOutboundTyping()
+        }
+    }
+
+    private fun stopOutboundTyping() {
+        outboundTypingStopJob?.cancel()
+        outboundTypingStopJob = null
+        val peerId = outboundTypingPeer ?: return
+        outboundTypingPeer = null
+        lastTypingSentMs = 0L
+        scope.launch(Dispatchers.IO) {
+            val active = synchronized(nodeLock) { node } ?: return@launch
+            runCatching { active.sendTyping(peerId, false) }
+        }
+    }
+
+    private fun probePresenceForChat(chatId: String) {
+        if (!_uiState.value.presenceEnabled) return
+        val chat = _uiState.value.chats.firstOrNull { it.id == chatId } ?: return
+        if (chat.kind != ChatKind.CONTACT) return
+        val peerId = chat.accountId?.takeIf { it.isNotBlank() }?.lowercase() ?: return
+        scope.launch(Dispatchers.IO) {
+            val active = synchronized(nodeLock) { node } ?: return@launch
+            val online = runCatching { active.probePeerPresence(peerId) }.getOrDefault(false)
+            _uiState.update { state ->
+                if (online) state.copy(onlinePeers = state.onlinePeers + peerId)
+                else state.copy(onlinePeers = state.onlinePeers - peerId)
+            }
+        }
     }
 
     /** Tasima modunu degistirir: tercihi kaydedip core'u yeni modla yeniden baslatir. */
@@ -1130,10 +1256,12 @@ class AppViewModel(private val application: Application) : ViewModel() {
         _uiState.update { it.copy(activeChatId = chatId, sendError = null) }
         sendReadReceiptsForChat(chatId)
         retryQueuedForChat(chatId)
+        probePresenceForChat(chatId)
     }
 
     fun closeChat() {
         safetyNumberJob?.cancel()
+        stopOutboundTyping()
         if (_uiState.value.activeChatId != null) {
             _uiState.update {
                 it.copy(
@@ -1401,6 +1529,7 @@ class AppViewModel(private val application: Application) : ViewModel() {
     fun sendMessage(chatId: String, rawBody: String, replyToId: String? = null) {
         val body = rawBody.trim()
         if (body.isEmpty()) return
+        stopOutboundTyping()
         val current = _uiState.value
         val chat = current.chats.firstOrNull { it.id == chatId } ?: return
         val now = System.currentTimeMillis()
@@ -1943,6 +2072,7 @@ class AppViewModel(private val application: Application) : ViewModel() {
     companion object {
         private const val SETTINGS_PREFS = "lucide_prefs"
         private const val KEY_SECURE_SCREEN = "secure_screen_enabled"
+        private const val KEY_PRESENCE_ENABLED = "presence_enabled"
         private const val KEY_TRANSPORT_MODE = "transport_mode"
         private const val KEY_SERVICE_NODES = "service_nodes"
         private const val KEY_REGISTERED_USERNAME = "registered_username"

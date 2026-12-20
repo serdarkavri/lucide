@@ -143,6 +143,10 @@ fun ChatScreen(
     onOpenGroupE2ee: (String) -> Unit = {},
     onRotateGroupKey: (String) -> Unit = {},
     onDismissGroupE2ee: () -> Unit = {},
+    peerOnline: Boolean = false,
+    peerLastSeenMs: Long? = null,
+    peerTyping: Boolean = false,
+    onTypingChanged: (String) -> Unit = {},
 ) {
     BackHandler(onBack = onBack)
     val context = LocalContext.current
@@ -244,14 +248,40 @@ fun ChatScreen(
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                     )
-                    Text(
-                        text = chatKindLabel(chat.kind),
-                        color = LucidePalette.TextSecondary,
-                        fontSize = 11.sp,
-                        fontWeight = FontWeight.Medium,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
+                    if (chat.kind == ChatKind.CONTACT && (peerTyping || peerOnline || peerLastSeenMs != null)) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            if (peerOnline && !peerTyping) {
+                                Box(
+                                    modifier = Modifier
+                                        .size(6.dp)
+                                        .clip(CircleShape)
+                                        .background(LucidePalette.Accent),
+                                )
+                                Spacer(Modifier.width(5.dp))
+                            }
+                            Text(
+                                text = when {
+                                    peerTyping -> "yazıyor…"
+                                    peerOnline -> "çevrimiçi"
+                                    else -> "son görülme ${formatMessageTime(peerLastSeenMs!!)}"
+                                },
+                                color = if (peerTyping || peerOnline) LucidePalette.Accent else LucidePalette.TextSecondary,
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.Medium,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                    } else {
+                        Text(
+                            text = chatKindLabel(chat.kind),
+                            color = LucidePalette.TextSecondary,
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.Medium,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
                 }
                 // Faz 4.2: 1-1 kisilerde PQ-Hibrit E2EE Guvenlik Numarasi dogrulama butonu.
                 if (chat.kind == ChatKind.CONTACT && chat.accountId != null) {
@@ -679,7 +709,12 @@ fun ChatScreen(
                     }
                     OutlinedTextField(
                         value = input,
-                        onValueChange = { input = it },
+                        onValueChange = {
+                            input = it
+                            if (editTarget == null) {
+                                onTypingChanged(it)
+                            }
+                        },
                         modifier = Modifier.weight(1f),
                         placeholder = {
                             Text(

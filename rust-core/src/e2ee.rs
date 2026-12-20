@@ -125,6 +125,10 @@ pub(crate) enum InnerDmPayload {
     Delete {
         target_msg_id: [u8; 16],
     },
+    /// Faz 7.2: Uçtan uca şifreli anlık yazıyor göstergesi (yalnızca canlı, posta kutusuna düşmez).
+    Typing {
+        active: bool,
+    },
 }
 
 /// Faz 5.2c: `/lucide/gossip/1` üzerinde taşınan Sender Keys şifreli grup mesajı.

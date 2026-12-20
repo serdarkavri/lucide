@@ -97,6 +97,8 @@ class MainActivity : ComponentActivity() {
                         onRetryCore = viewModel::retryCore,
                         secureScreenEnabled = state.secureScreenEnabled,
                         onToggleSecureScreen = viewModel::setSecureScreenEnabled,
+                        presenceEnabled = state.presenceEnabled,
+                        onTogglePresence = viewModel::setPresenceEnabled,
                         displayName = state.displayName,
                         onSaveDisplayName = viewModel::updateDisplayName,
                         serviceNodes = state.serviceNodes,
@@ -155,6 +157,10 @@ class MainActivity : ComponentActivity() {
                                 onOpenGroupE2ee = viewModel::loadGroupE2ee,
                                 onRotateGroupKey = viewModel::rotateGroupKey,
                                 onDismissGroupE2ee = viewModel::clearGroupE2ee,
+                                peerOnline = chat.accountId?.lowercase()?.let { it in state.onlinePeers } == true,
+                                peerLastSeenMs = chat.accountId?.lowercase()?.let { state.lastSeenPeers[it] },
+                                peerTyping = chat.accountId?.lowercase()?.let { it in state.typingPeers } == true,
+                                onTypingChanged = { text -> viewModel.onComposerTextChanged(chat.id, text) },
                             )
                         } else {
                             LaunchedEffect(state.activeChatId) { viewModel.closeChat() }

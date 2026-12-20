@@ -164,6 +164,11 @@ pub enum ChatEvent {
         sender_id: String,
         target_msg_id: String,
     },
+    /// Faz 7.2: 1-1 sohbette karşı tarafın canlı yazma durumu değişti.
+    TypingReceived {
+        sender_id: String,
+        active: bool,
+    },
     /// Taşıma katmanında geri kazanılabilir bir hata oluştu.
     Error {
         message: String,
@@ -1518,6 +1523,95 @@ impl LucideTransport {
         }
     }
 
+    /// Faz 7.2: 1-1 sohbette şifreli canlı "yazıyor…" durumu gönderir.
+    /// Yalnızca aktif PQ-Hibrit oturum varsa ve eş çevrimiçiyse iletilir; posta kutusuna bırakılmaz.
+    pub(crate) async fn send_typing(
+        self: &Arc<Self>,
+        peer_id: &str,
+        active: bool,
+    ) -> Result<(), CoreError> {
+        if self.closed.load(Ordering::Acquire) {
+            return Err(CoreError::Network("transport is closed".to_string()));
+        }
+        let peer = parse_endpoint_id(peer_id)?;
+        if peer == self.endpoint.id() {
+            return Ok(());
+        }
+        let peer_bytes = *peer.as_bytes();
+        if !self.e2ee.has_session(&peer_bytes) {
+            return Ok(());
+        }
+        let conn = tokio::time::timeout(
+            Duration::from_secs(4),
+            self.endpoint.connect(EndpointAddr::new(peer), DM_ALPN),
+        )
+        .await
+        .map_err(|_| CoreError::Network("typing connect timed out".to_string()))?
+        .map_err(|error| CoreError::Network(format!("peer unreachable: {error}")))?;
+        self.ensure_conn_task(&conn, peer);
+        let enc = self
+            .e2ee
+            .encrypt_dm(&peer_bytes, &InnerDmPayload::Typing { active })?;
+        let payload_bytes = postcard::to_allocvec(&Payload::EncryptedDm(enc))
+            .map_err(|error| CoreError::Network(format!("typing encode failed: {error}")))?;
+        let envelope = EnvelopeV1 {
+            version: WIRE_VERSION,
+            msg_id: uuid::Uuid::now_v7().into_bytes(),
+            sender_id: *self.endpoint.id().as_bytes(),
+            recipient_id: peer_bytes,
+            timestamp_ms: unix_ms(),
+            ttl_sec: 0,
+            padded_payload: pad_payload(&payload_bytes)?,
+        };
+        let frame = self.seal_frame(&envelope)?;
+        let (mut send, mut recv) = conn
+            .open_bi()
+            .await
+            .map_err(|error| CoreError::Network(format!("stream open failed: {error}")))?;
+        send.write_all(&frame)
+            .await
+            .map_err(|error| CoreError::Network(format!("typing send failed: {error}")))?;
+        send.finish()
+            .map_err(|error| CoreError::Network(format!("stream finish failed: {error}")))?;
+        let _ = tokio::time::timeout(Duration::from_secs(2), recv.read_to_end(64)).await;
+        Ok(())
+    }
+
+    /// Faz 7.2: 1-1 eşin canlı P2P erişilebilirliğini yoklar; bağlıysa `true` döner
+    /// ve `handle_conn` üzerinden `PeerStatusChanged { online: true }` olayını tetikler.
+    pub(crate) async fn probe_peer_presence(
+        self: &Arc<Self>,
+        peer_id: &str,
+    ) -> Result<bool, CoreError> {
+        if self.closed.load(Ordering::Acquire) {
+            return Ok(false);
+        }
+        let peer = parse_endpoint_id(peer_id)?;
+        if peer == self.endpoint.id() {
+            return Ok(true);
+        }
+        if self
+            .managed_conns
+            .lock()
+            .expect("conns lock poisoned")
+            .contains(&peer)
+        {
+            return Ok(true);
+        }
+        match tokio::time::timeout(
+            Duration::from_secs(4),
+            self.endpoint.connect(EndpointAddr::new(peer), DM_ALPN),
+        )
+        .await
+        {
+            Ok(Ok(conn)) => {
+                self.ensure_conn_task(&conn, peer);
+                Ok(true)
+            }
+            _ => Ok(false),
+        }
+    }
+
     /// Çözülmüş grup yükünü (metin/tepki/düzenleme/silme) ilgili `ChatEvent` olarak yayar.
     fn emit_group_payload(&self, state: &TopicState, envelope: &EnvelopeV1, payload: InnerGroupPayload) {
         let topic_id = hex_encode(&state.topic_id);
@@ -2209,6 +2303,14 @@ impl LucideTransport {
 
     /// Bir bağlantı üzerindeki tüm gelen bi-stream'ları işler.
     async fn handle_conn(self: Arc<Self>, conn: Connection, remote: EndpointId) {
+        let remote_hex = hex_encode(remote.as_bytes());
+        let is_peer = remote != self.endpoint.id();
+        if is_peer {
+            self.emit(ChatEvent::PeerStatusChanged {
+                peer_id: remote_hex.clone(),
+                online: true,
+            });
+        }
         loop {
             match conn.accept_bi().await {
                 Ok((send, recv)) => {
@@ -2222,6 +2324,12 @@ impl LucideTransport {
             .lock()
             .expect("conns lock poisoned")
             .remove(&remote);
+        if is_peer {
+            self.emit(ChatEvent::PeerStatusChanged {
+                peer_id: remote_hex,
+                online: false,
+            });
+        }
     }
 
     /// Tek bir bi-stream: çerçeveyi oku, doğrula, olay üret, ack dön.
@@ -2394,6 +2502,13 @@ impl LucideTransport {
                             target_msg_id: hex_encode(&target_msg_id),
                         });
                         self.send_delivery_ack(&envelope, send).await;
+                    }
+                    Ok(InnerDmPayload::Typing { active }) => {
+                        self.emit(ChatEvent::TypingReceived {
+                            sender_id: hex_encode(&envelope.sender_id),
+                            active,
+                        });
+                        let _ = send.finish();
                     }
                     Ok(InnerDmPayload::Attachment {
                         blob_hash,
@@ -3899,6 +4014,126 @@ mod tests {
             )
         });
         assert!(got_delete, "bob must receive encrypted delete");
+        drop(bob_guard);
+
+        alice.shutdown().await;
+        bob.shutdown().await;
+    }
+
+    /// Faz 7.2: Şifreli canlı yazıyor göstergesi ve eş çevrimiçi/çevrimdışı durum testi.
+    #[tokio::test]
+    async fn dm_typing_and_presence_roundtrip() {
+        let mnemonic_a = generate_mnemonic();
+        let mat_a = derive_identity_material(&mnemonic_a).expect("mat a");
+        let signer_a = SecretKey::from_bytes(&mat_a.signing_seed);
+        let lookup_a = MemoryLookup::new();
+        let ep_a = Endpoint::builder(presets::Minimal)
+            .secret_key(signer_a.clone())
+            .address_lookup(lookup_a.clone())
+            .bind_addr("127.0.0.1:0")
+            .expect("bind addr")
+            .bind()
+            .await
+            .expect("ep a");
+
+        let mnemonic_b = generate_mnemonic();
+        let mat_b = derive_identity_material(&mnemonic_b).expect("mat b");
+        let signer_b = SecretKey::from_bytes(&mat_b.signing_seed);
+        let lookup_b = MemoryLookup::new();
+        let ep_b = Endpoint::builder(presets::Minimal)
+            .secret_key(signer_b.clone())
+            .address_lookup(lookup_b.clone())
+            .bind_addr("127.0.0.1:0")
+            .expect("bind addr")
+            .bind()
+            .await
+            .expect("ep b");
+
+        lookup_a.set_endpoint_info(ep_b.addr());
+        lookup_b.set_endpoint_info(ep_a.addr());
+
+        let alice = LucideTransport::from_endpoint(
+            ep_a,
+            signer_a,
+            Arc::new(E2eeManager::new(None, &mat_a).expect("e2ee a")),
+            None,
+            TransportMode::DirectP2p,
+        );
+        let bob = LucideTransport::from_endpoint(
+            ep_b,
+            signer_b,
+            Arc::new(E2eeManager::new(None, &mat_b).expect("e2ee b")),
+            None,
+            TransportMode::DirectP2p,
+        );
+
+        let bob_events = Arc::new(StdMutex::new(Vec::new()));
+        bob.set_listener(Box::new(RecordingListener(bob_events.clone())));
+
+        let bob_id = bob.endpoint_id().to_string();
+        let alice_id = alice.endpoint_id().to_string();
+
+        // Presence yoklaması canlı bağlantı kurup true dönmeli
+        let online = alice
+            .probe_peer_presence(&bob_id)
+            .await
+            .expect("probe presence");
+        assert!(online, "bob must be reachable via presence probe");
+
+        // Önce PQ-Hibrit oturum kur, sonra şifreli yazıyor durumlarını gönder
+        alice
+            .send_text(&bob_id, "selam".to_string(), None, 0)
+            .await
+            .expect("initial dm");
+        alice
+            .send_typing(&bob_id, true)
+            .await
+            .expect("send typing true");
+        alice
+            .send_typing(&bob_id, false)
+            .await
+            .expect("send typing false");
+
+        // Asenkron stream işlenmesi için kısa bekleme
+        for _ in 0..20 {
+            let has_both = {
+                let g = bob_events.lock().expect("bob events");
+                let on = g.iter().any(|ev| {
+                    matches!(ev, ChatEvent::TypingReceived { sender_id, active: true } if sender_id == &alice_id)
+                });
+                let off = g.iter().any(|ev| {
+                    matches!(ev, ChatEvent::TypingReceived { sender_id, active: false } if sender_id == &alice_id)
+                });
+                on && off
+            };
+            if has_both {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+
+        let bob_guard = bob_events.lock().expect("bob events");
+        assert!(
+            bob_guard.iter().any(|ev| matches!(
+                ev,
+                ChatEvent::TypingReceived { sender_id, active: true } if sender_id == &alice_id
+            )),
+            "bob must receive typing=true"
+        );
+        assert!(
+            bob_guard.iter().any(|ev| matches!(
+                ev,
+                ChatEvent::TypingReceived { sender_id, active: false } if sender_id == &alice_id
+            )),
+            "bob must receive typing=false"
+        );
+        assert!(
+            bob_guard.iter().any(|ev| matches!(
+                ev,
+                ChatEvent::PeerStatusChanged { peer_id, online: true } if peer_id == &alice_id
+            )),
+            "bob must observe alice online presence"
+        );
         drop(bob_guard);
 
         alice.shutdown().await;

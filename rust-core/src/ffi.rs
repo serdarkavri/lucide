@@ -431,6 +431,34 @@ impl LucideNode {
             .map_err(|_| CoreError::Network("message delete timed out".to_string()))?
     }
 
+    /// Faz 7.2: 1-1 sohbette şifreli canlı "yazıyor…" durumu gönderir.
+    pub fn send_typing(&self, peer_id: String, active: bool) -> Result<(), CoreError> {
+        let transport = self.transport.clone();
+        core_runtime()
+            .block_on(async move {
+                tokio::time::timeout(
+                    std::time::Duration::from_secs(5),
+                    transport.send_typing(&peer_id, active),
+                )
+                .await
+            })
+            .map_err(|_| CoreError::Network("typing send timed out".to_string()))?
+    }
+
+    /// Faz 7.2: 1-1 eşin canlı çevrimiçi durumunu yoklar.
+    pub fn probe_peer_presence(&self, peer_id: String) -> Result<bool, CoreError> {
+        let transport = self.transport.clone();
+        core_runtime()
+            .block_on(async move {
+                tokio::time::timeout(
+                    std::time::Duration::from_secs(5),
+                    transport.probe_peer_presence(&peer_id),
+                )
+                .await
+            })
+            .map_err(|_| CoreError::Network("presence probe timed out".to_string()))?
+    }
+
     /// Gracefully closes the QUIC endpoint and stops all transport tasks.
     pub fn shutdown(&self) {
         core_runtime().block_on(self.transport.shutdown());

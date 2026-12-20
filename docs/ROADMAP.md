@@ -103,3 +103,8 @@
 - [x] 1-1 PQ-Hibrit DM (+ çevrimdışı `/lucide/mailbox/1` yedeği) ve Grup E2EE (Sender Keys) üzerinden şifreli tepki, düzenleme ve herkesten silme
 - [x] Ed25519 gönderici kimliği doğrulaması: yalnızca mesajın gerçek sahibi kendi mesajını düzenleyebilir veya herkesten silebilir
 - [x] `ChatScreen`: "Düzenle" aksiyonu, "DÜZENLENİYOR" yazma çubuğu, "Herkesten Sil" etiketi ve balonda "düzenlendi · " göstergesi
+### Faz 7.2 — Canlı Yazıyor… (Typing Indicator) & Çevrimiçi Durum (Presence) (TAMAMLANDI)
+- [x] `InnerDmPayload::Typing { active }` (sıfır merkezi sunucu, yalnızca canlı E2EE, posta kutusuna düşmez) + `ChatEvent::TypingReceived`
+- [x] `handle_conn` gerçek zamanlı eş bağlantı açılış/kapanışında `PeerStatusChanged` + sohbet açılışında `probe_peer_presence`
+- [x] `ChatScreen` üst çubukta canlı `"yazıyor…"`, yeşil noktalı `"çevrimiçi"` ve `"son görülme HH:mm"` göstergeleri
+- [x] Ayarlar → "Yazıyor ve Çevrimiçi Durumu" gizlilik anahtarı (kapatıldığında sinyal ve yoklama durdurulur)
