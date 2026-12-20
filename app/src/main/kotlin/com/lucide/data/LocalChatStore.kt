@@ -25,6 +25,7 @@ enum class MessageStatus {
     LOCAL_SAVED,
     QUEUED,
     DELIVERED,
+    READ,
 }
 
 /** Faz 2.2 yerel mesaj kaydi (Faz 3'te Rust SQLCipher'a tasinacak). */
@@ -40,6 +41,7 @@ data class LocalMessage(
     val ttlSec: Int = 0,
     val expiresAtMs: Long? = null,
     val status: MessageStatus = MessageStatus.LOCAL_SAVED,
+    val remoteMsgId: String? = null,
 ) {
     fun isExpired(nowMs: Long): Boolean = expiresAtMs != null && expiresAtMs <= nowMs
 }
@@ -208,6 +210,7 @@ class LocalChatStore(private val filesDir: File) {
                         }
                     }
                     val replyToId = item.optString("replyToId").takeIf { it.isNotBlank() }
+                    val remoteMsgId = item.optString("remoteMsgId").takeIf { it.isNotBlank() }
                     val expiresAtMs = if (item.has("expiresAtMs") && !item.isNull("expiresAtMs")) {
                         item.optLong("expiresAtMs")
                     } else {
@@ -226,6 +229,7 @@ class LocalChatStore(private val filesDir: File) {
                             ttlSec = item.optInt("ttlSec", 0).coerceAtLeast(0),
                             expiresAtMs = expiresAtMs,
                             status = status,
+                            remoteMsgId = remoteMsgId,
                         )
                     )
                 }
@@ -291,6 +295,7 @@ class LocalChatStore(private val filesDir: File) {
                                 put("ttlSec", message.ttlSec)
                                 message.expiresAtMs?.let { put("expiresAtMs", it) }
                                 put("status", message.status.name)
+                                message.remoteMsgId?.let { put("remoteMsgId", it) }
                             }
                         )
                     }

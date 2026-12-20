@@ -78,6 +78,14 @@ private val OutgoingBubble = Color(0xFF123A29)
 private val OutgoingBubbleBorder = Color(0xFF1F5C43)
 private val OutgoingQuote = Color(0xFF0C2A1D)
 private val QuickReactions = listOf("👍", "❤️", "😂", "😮", "😢", "🔥")
+private val SenderColors = listOf(
+    Color(0xFF31F196),
+    Color(0xFF5BC0FF),
+    Color(0xFFFFB84D),
+    Color(0xFFE07BFF),
+    Color(0xFFFF7A90),
+    Color(0xFF7BE8D8),
+)
 
 /**
  * Faz 2.2 gercek sohbet ekrani: kalici mesajlar, yanit, sabitlenmis mesaj bandi,
@@ -88,6 +96,7 @@ fun ChatScreen(
     chat: Chat,
     messages: List<LocalMessage>,
     ownSenderId: String,
+    senderLabels: Map<String, String> = emptyMap(),
     sendError: String? = null,
     onDismissSendError: () -> Unit = {},
     onRetryMessage: (String) -> Unit = {},
@@ -361,6 +370,9 @@ fun ChatScreen(
                                 message = message,
                                 repliedMessage = message.replyToId?.let { byId[it] },
                                 ownSenderId = ownSenderId,
+                                showSender = chat.kind == ChatKind.GROUP,
+                                senderLabel = senderLabels[message.senderId]
+                                    ?: LocalChatStore.shortAccountId(message.senderId),
                                 onTapQueued = {
                                     Toast.makeText(context, "Tekrar gönderiliyor…", Toast.LENGTH_SHORT).show()
                                     onRetryMessage(message.id)
@@ -651,6 +663,8 @@ private fun MessageBubble(
     message: LocalMessage,
     repliedMessage: LocalMessage?,
     ownSenderId: String,
+    showSender: Boolean = false,
+    senderLabel: String? = null,
     onTapQueued: () -> Unit,
     onLongPress: () -> Unit,
     onToggleReaction: (String) -> Unit,
@@ -692,6 +706,17 @@ private fun MessageBubble(
                 border = BorderStroke(1.dp, if (outgoing) OutgoingBubbleBorder else LucidePalette.Outline),
             ) {
                 Column(modifier = Modifier.padding(horizontal = 11.dp, vertical = 8.dp)) {
+                    if (!outgoing && showSender && !senderLabel.isNullOrBlank()) {
+                        Text(
+                            text = senderLabel,
+                            color = senderColorFor(message.senderId),
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                        Spacer(Modifier.height(3.dp))
+                    }
                     if (message.replyToId != null) {
                         Row(
                             modifier = Modifier
@@ -779,10 +804,16 @@ private fun MessageBubble(
                                     tint = LucidePalette.Accent,
                                     modifier = Modifier.size(12.dp),
                                 )
-                                MessageStatus.DELIVERED -> Row(verticalAlignment = Alignment.CenterVertically) {
+                                MessageStatus.DELIVERED -> Icon(
+                                    imageVector = LucideIcons.Check,
+                                    contentDescription = "İletildi",
+                                    tint = LucidePalette.TextSecondary,
+                                    modifier = Modifier.size(12.dp),
+                                )
+                                MessageStatus.READ -> Row(verticalAlignment = Alignment.CenterVertically) {
                                     Icon(
                                         imageVector = LucideIcons.Check,
-                                        contentDescription = "İletildi",
+                                        contentDescription = "Okundu",
                                         tint = LucidePalette.Accent,
                                         modifier = Modifier.size(12.dp),
                                     )
@@ -917,6 +948,11 @@ private fun EmptyChatState(chat: Chat, modifier: Modifier = Modifier) {
             textAlign = TextAlign.Center,
         )
     }
+}
+
+private fun senderColorFor(senderId: String): Color {
+    val index = (senderId.hashCode() and 0x7fffffff) % SenderColors.size
+    return SenderColors[index]
 }
 
 private fun chatKindLabel(kind: ChatKind): String = when (kind) {

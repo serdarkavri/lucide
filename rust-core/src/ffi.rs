@@ -162,6 +162,20 @@ impl LucideNode {
             .map_err(|_| CoreError::Network("send timed out; peer may be offline".to_string()))?
     }
 
+    /// Sends a real P2P read receipt for `msg_id` (32 hex) to `peer_id` (64 hex).
+    pub fn send_read_receipt(&self, peer_id: String, msg_id: String) -> Result<(), CoreError> {
+        let transport = self.transport.clone();
+        core_runtime()
+            .block_on(async move {
+                tokio::time::timeout(
+                    SEND_TIMEOUT,
+                    transport.send_read_receipt(&peer_id, &msg_id),
+                )
+                .await
+            })
+            .map_err(|_| CoreError::Network("read receipt timed out".to_string()))?
+    }
+
     /// Notifies iroh of a potential network change (Wi-Fi <-> mobile switch).
     pub fn on_network_changed(&self) {
         core_runtime().block_on(self.transport.network_change());

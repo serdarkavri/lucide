@@ -109,6 +109,8 @@ class AppViewModel(private val application: Application) : ViewModel() {
     private val localToRemoteMsgIds = java.util.concurrent.ConcurrentHashMap<String, String>()
     /** Su anda ag uzerinden gonderilen mesaj kimlikleri (cift gonderimi onler). */
     private val inFlightMessageIds = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
+    /** Okundu bilgisi (ReadReceipt) gonderilen gelen remoteMsgId'ler. */
+    private val sentReadReceipts = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
 
     private val settingsPrefs =
         application.getSharedPreferences(SETTINGS_PREFS, Context.MODE_PRIVATE)
@@ -241,6 +243,14 @@ class AppViewModel(private val application: Application) : ViewModel() {
                     onboardingVisible = if (firstBoot) !onboardingSeen else state.onboardingVisible,
                 )
             }
+            // Kayitli remoteMsgId eslemelerini bellege geri yukle (okundu / yanit icin).
+            loaded.messages.forEach { msg ->
+                val remote = msg.remoteMsgId
+                if (remote != null) {
+                    remoteMsgIds[remote] = msg.id
+                    localToRemoteMsgIds[msg.id] = remote
+                }
+            }
             // Faz 5.1: kayitli Grup/Kanal topic'lerine yeniden katil.
             rejoinTopics(loaded.chats)
         } else {
@@ -284,6 +294,7 @@ class AppViewModel(private val application: Application) : ViewModel() {
                     ttlSec = ttlSec,
                     expiresAtMs = if (ttlSec > 0) event.timestampMs.toLong() + ttlSec * 1000L else null,
                     status = MessageStatus.DELIVERED,
+                    remoteMsgId = event.msgId,
                 )
                 remoteMsgIds[event.msgId] = localId
                 localToRemoteMsgIds[localId] = event.msgId
@@ -293,6 +304,10 @@ class AppViewModel(private val application: Application) : ViewModel() {
                 val refreshed = LocalChatStore.refreshChatPreviews(chats, messages)
                 _uiState.update { it.copy(chats = refreshed, messages = messages) }
                 persistCurrent()
+                // Kullanici bu sohbeti su an goruntuluyorsa aninda ReadReceipt gonder.
+                if (_uiState.value.activeChatId == chat.id) {
+                    sendReadReceiptAsync(event.senderId, event.msgId)
+                }
                 // Es canli mesaj gonderdigine gore cevrimici; bekleyen kuyrugu hemen dene.
                 retryQueuedForChat(chat.id)
             }
@@ -314,6 +329,7 @@ class AppViewModel(private val application: Application) : ViewModel() {
                     ttlSec = ttlSec,
                     expiresAtMs = if (ttlSec > 0) event.timestampMs.toLong() + ttlSec * 1000L else null,
                     status = MessageStatus.DELIVERED,
+                    remoteMsgId = event.msgId,
                 )
                 remoteMsgIds[event.msgId] = localId
                 localToRemoteMsgIds[localId] = event.msgId
@@ -327,14 +343,10 @@ class AppViewModel(private val application: Application) : ViewModel() {
             is ChatEvent.AckReceived -> {
                 if (!event.delivered) return
                 val localId = remoteMsgIds[event.msgId] ?: return
-                val current = _uiState.value
-                val target = current.messages.firstOrNull { it.id == localId } ?: return
-                if (target.status == MessageStatus.DELIVERED) return
-                val messages = current.messages.map { message ->
-                    if (message.id == localId) message.copy(status = MessageStatus.DELIVERED) else message
-                }
-                _uiState.update { it.copy(messages = messages) }
-                persistCurrent()
+                markMessageDelivered(localId, event.msgId)
+            }
+            is ChatEvent.ReadReceived -> {
+                markMessageRead(event.msgId)
             }
             is ChatEvent.PeerStatusChanged -> {
                 refreshP2pStatus()
@@ -764,6 +776,7 @@ class AppViewModel(private val application: Application) : ViewModel() {
         if (_uiState.value.chats.none { it.id == chatId }) return
         purgeExpiredMessages()
         _uiState.update { it.copy(activeChatId = chatId, sendError = null) }
+        sendReadReceiptsForChat(chatId)
         retryQueuedForChat(chatId)
     }
 
@@ -857,7 +870,7 @@ class AppViewModel(private val application: Application) : ViewModel() {
                         outcome.onSuccess { remoteId ->
                             remoteMsgIds[remoteId] = message.id
                             localToRemoteMsgIds[message.id] = remoteId
-                            markMessageDelivered(message.id)
+                            markMessageDelivered(message.id, remoteId)
                             if (_uiState.value.activeChatId == chat.id) {
                                 _uiState.update { it.copy(sendError = null) }
                             }
@@ -889,7 +902,7 @@ class AppViewModel(private val application: Application) : ViewModel() {
                         outcome.onSuccess { remoteId ->
                             remoteMsgIds[remoteId] = message.id
                             localToRemoteMsgIds[message.id] = remoteId
-                            markMessageDelivered(message.id)
+                            markMessageDelivered(message.id, remoteId)
                             if (_uiState.value.activeChatId == chat.id) {
                                 _uiState.update { it.copy(sendError = null) }
                             }
@@ -921,16 +934,68 @@ class AppViewModel(private val application: Application) : ViewModel() {
         }
     }
 
-    /** DeliveryAck sonrasi mesaji DELIVERED durumuna gecirir. */
-    private fun markMessageDelivered(messageId: String) {
+    /** DeliveryAck sonrasi mesaji DELIVERED (tek tik) durumuna gecirir; READ'i geri almaz. */
+    private fun markMessageDelivered(messageId: String, remoteId: String? = null) {
         val current = _uiState.value
         val target = current.messages.firstOrNull { it.id == messageId } ?: return
-        if (target.status == MessageStatus.DELIVERED) return
+        if (target.status == MessageStatus.READ || (target.status == MessageStatus.DELIVERED && (remoteId == null || target.remoteMsgId == remoteId))) {
+            return
+        }
         val messages = current.messages.map { message ->
-            if (message.id == messageId) message.copy(status = MessageStatus.DELIVERED) else message
+            if (message.id == messageId) {
+                message.copy(
+                    status = if (message.status == MessageStatus.READ) MessageStatus.READ else MessageStatus.DELIVERED,
+                    remoteMsgId = remoteId ?: message.remoteMsgId,
+                )
+            } else {
+                message
+            }
         }
         _uiState.update { it.copy(messages = messages) }
         persistCurrent()
+    }
+
+    /** Alicidan gercek ReadReceipt gelince giden mesaji READ (cift tik) yapar. */
+    private fun markMessageRead(remoteMsgId: String) {
+        val current = _uiState.value
+        val localId = remoteMsgIds[remoteMsgId]
+        val target = current.messages.firstOrNull {
+            (localId != null && it.id == localId) || it.remoteMsgId == remoteMsgId
+        } ?: return
+        if (target.status == MessageStatus.READ) return
+        val messages = current.messages.map { message ->
+            if (message.id == target.id) message.copy(status = MessageStatus.READ) else message
+        }
+        _uiState.update { it.copy(messages = messages) }
+        persistCurrent()
+    }
+
+    /** Kisi sohbeti acildiginda karsidan gelen okunmamis mesajlar icin ReadReceipt yollar. */
+    private fun sendReadReceiptsForChat(chatId: String) {
+        val current = _uiState.value
+        val chat = current.chats.firstOrNull { it.id == chatId } ?: return
+        if (chat.kind != ChatKind.CONTACT) return
+        val peerId = chat.accountId ?: return
+        val ownId = currentSenderId()
+        current.messages
+            .filter { it.chatId == chatId && it.senderId != ownId && it.remoteMsgId != null }
+            .forEach { message ->
+                sendReadReceiptAsync(peerId, message.remoteMsgId!!)
+            }
+    }
+
+    private fun sendReadReceiptAsync(peerId: String, remoteMsgId: String) {
+        if (!sentReadReceipts.add(remoteMsgId)) return
+        scope.launch(Dispatchers.IO) {
+            val ok = runCatching {
+                val active = synchronized(nodeLock) { node } ?: return@runCatching false
+                active.sendReadReceipt(peerId, remoteMsgId)
+                true
+            }.getOrDefault(false)
+            if (!ok) {
+                sentReadReceipts.remove(remoteMsgId)
+            }
+        }
     }
 
     fun togglePin(messageId: String) {

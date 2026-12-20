@@ -96,6 +96,11 @@ pub enum ChatEvent {
         msg_id: String,
         delivered: bool,
     },
+    /// Alıcı sohbeti açıp mesajı okuduğunda gelen ReadReceipt olayı.
+    ReadReceived {
+        sender_id: String,
+        msg_id: String,
+    },
     /// Taşıma katmanında geri kazanılabilir bir hata oluştu.
     Error {
         message: String,
@@ -129,6 +134,9 @@ enum Payload {
         reply_to: Option<[u8; 16]>,
     },
     DeliveryAck {
+        target_msg_id: [u8; 16],
+    },
+    ReadReceipt {
         target_msg_id: [u8; 16],
     },
 }
@@ -387,6 +395,53 @@ impl LucideTransport {
             }
             _ => Err(CoreError::Network("unexpected reply to message".to_string())),
         }
+    }
+
+    /// Alıcı mesajı ekranda gördüğünde göndericiye `ReadReceipt` yollar.
+    pub(crate) async fn send_read_receipt(
+        self: &Arc<Self>,
+        peer_id: &str,
+        msg_id_hex: &str,
+    ) -> Result<(), CoreError> {
+        if self.closed.load(Ordering::Acquire) {
+            return Err(CoreError::Network("transport is closed".to_string()));
+        }
+        let peer = parse_endpoint_id(peer_id)?;
+        if peer == self.endpoint.id() {
+            return Ok(());
+        }
+        let target_msg_id = hex_decode::<16>(msg_id_hex.trim()).ok_or_else(|| {
+            CoreError::Network(format!("invalid msg_id: {msg_id_hex}"))
+        })?;
+        let payload_bytes = postcard::to_allocvec(&Payload::ReadReceipt { target_msg_id })
+            .map_err(|error| CoreError::Network(format!("read receipt encode failed: {error}")))?;
+        let envelope = EnvelopeV1 {
+            version: WIRE_VERSION,
+            msg_id: uuid::Uuid::now_v7().into_bytes(),
+            sender_id: *self.endpoint.id().as_bytes(),
+            recipient_id: *peer.as_bytes(),
+            timestamp_ms: unix_ms(),
+            ttl_sec: 0,
+            padded_payload: pad_payload(&payload_bytes)?,
+        };
+        let frame = self.seal_frame(&envelope)?;
+        let conn = self
+            .endpoint
+            .connect(EndpointAddr::new(peer), DM_ALPN)
+            .await
+            .map_err(|error| CoreError::Network(format!("peer unreachable: {error}")))?;
+        self.ensure_conn_task(&conn, peer);
+        let (mut send, mut recv) = conn
+            .open_bi()
+            .await
+            .map_err(|error| CoreError::Network(format!("stream open failed: {error}")))?;
+        send.write_all(&frame)
+            .await
+            .map_err(|error| CoreError::Network(format!("read receipt send failed: {error}")))?;
+        send.finish()
+            .map_err(|error| CoreError::Network(format!("stream finish failed: {error}")))?;
+        let _ = recv.read_to_end(64).await;
+        Ok(())
     }
 
     /// Android ağ geçişlerinde `Endpoint::network_change()` çağrısını iletir.
@@ -749,6 +804,13 @@ impl LucideTransport {
                     msg_id: hex_encode(&target_msg_id),
                     delivered: true,
                 });
+            }
+            Ok(Payload::ReadReceipt { target_msg_id }) => {
+                self.emit(ChatEvent::ReadReceived {
+                    sender_id: hex_encode(&envelope.sender_id),
+                    msg_id: hex_encode(&target_msg_id),
+                });
+                let _ = send.finish();
             }
             Err(_) => {}
         }

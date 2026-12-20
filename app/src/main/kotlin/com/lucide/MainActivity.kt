@@ -103,10 +103,14 @@ class MainActivity : ComponentActivity() {
                         if (chat != null) {
                             val ownSenderId = (state.core as? CoreStatus.Ready)?.accountId
                                 ?: LocalChatStore.LOCAL_SENDER_ID
+                            val senderLabels = state.chats
+                                .filter { it.accountId != null && it.id != LocalChatStore.SAVED_CHAT_ID }
+                                .associate { it.accountId!! to it.title }
                             ChatScreen(
                                 chat = chat,
                                 messages = state.messages.filter { it.chatId == chat.id },
                                 ownSenderId = ownSenderId,
+                                senderLabels = senderLabels,
                                 sendError = state.sendError,
                                 onDismissSendError = viewModel::clearSendError,
                                 onRetryMessage = viewModel::retryMessage,
