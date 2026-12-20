@@ -197,6 +197,8 @@ enum Payload {
     GroupEncrypted(GroupEncryptedMessage),
     /// Faz 5.2c: Eksik veya yenilenmiş Sender Key isteği (`/lucide/gossip/1`).
     SenderKeyRequest { key_id: Option<u32> },
+    /// Oturum senkronu bozulduğunda (örn. eş yeniden kurulduğunda) yeni PQ-Hibrit el sıkışma ister.
+    SessionReset,
 }
 
 /// Grup/Kanal daveti (Faz 5.1): `lucide-topic://...` kodunun çözümlenmiş hali.
@@ -447,13 +449,6 @@ impl LucideTransport {
         })?;
         self.ensure_conn_task(&conn, peer);
 
-        // Faz 4.2: Eş ile henüz PQ-Hibrit + Double Ratchet oturumu yoksa
-        // aynı QUIC bağlantısı üzerinden canlı PreKeyBundle al ve oturumu kur.
-        if !self.e2ee.has_session(&peer_bytes) {
-            let bundle = self.fetch_prekey_bundle_on_conn(&conn, peer).await?;
-            self.e2ee.ensure_outbound_session(peer_bytes, bundle)?;
-        }
-
         let msg_id: [u8; 16] = uuid::Uuid::now_v7().into_bytes();
         let sender_name = self
             .display_name
@@ -465,51 +460,15 @@ impl LucideTransport {
             reply_to,
             sender_name,
         };
-        let encrypted = self.e2ee.encrypt_dm(&peer_bytes, &inner)?;
-        let payload = Payload::EncryptedDm(encrypted);
-        let payload_bytes = postcard::to_allocvec(&payload)
-            .map_err(|error| CoreError::Network(format!("payload encode failed: {error}")))?;
-        let envelope = EnvelopeV1 {
-            version: WIRE_VERSION,
-            msg_id,
-            sender_id: *self.endpoint.id().as_bytes(),
-            recipient_id: peer_bytes,
-            timestamp_ms: unix_ms(),
-            ttl_sec,
-            padded_payload: pad_payload(&payload_bytes)?,
-        };
-        let frame = self.seal_frame(&envelope)?;
-        let (mut send, mut recv) = conn.open_bi().await.map_err(|error| {
-            CoreError::Network(format!("stream open failed: {error}"))
-        })?;
-        send.write_all(&frame)
-            .await
-            .map_err(|error| CoreError::Network(format!("send failed: {error}")))?;
-        send.finish()
-            .map_err(|error| CoreError::Network(format!("stream finish failed: {error}")))?;
-
-        let ack_frame = recv
-            .read_to_end(MAX_FRAME)
-            .await
-            .map_err(|error| CoreError::Network(format!("delivery ack failed: {error}")))?;
-        let ack_envelope = self.verify_frame(&ack_frame)?;
-        if ack_envelope.sender_id != *peer.as_bytes() {
-            return Err(CoreError::Network("ack sender mismatch".to_string()));
-        }
-        match decode_payload(&ack_envelope)? {
-            Payload::DeliveryAck { target_msg_id } => {
-                if target_msg_id != msg_id {
-                    return Err(CoreError::Network("ack target mismatch".to_string()));
-                }
-                let msg_id_hex = hex_encode(&msg_id);
-                self.emit(ChatEvent::AckReceived {
-                    msg_id: msg_id_hex.clone(),
-                    delivered: true,
-                });
-                Ok(msg_id_hex)
-            }
-            _ => Err(CoreError::Network("unexpected reply to message".to_string())),
-        }
+        let _ = peer_bytes;
+        self.send_encrypted_dm_with_ack(&conn, peer, msg_id, ttl_sec, &inner, None)
+            .await?;
+        let msg_id_hex = hex_encode(&msg_id);
+        self.emit(ChatEvent::AckReceived {
+            msg_id: msg_id_hex.clone(),
+            delivered: true,
+        });
+        Ok(msg_id_hex)
     }
 
     /// Faz 5.2b: Dosyayı ChaCha20-Poly1305 ile şifreleyip BLAKE3 adresiyle kaydeder,
@@ -630,48 +589,14 @@ impl LucideTransport {
             reply_to,
             sender_name,
         };
-        let encrypted = self.e2ee.encrypt_dm(&peer_bytes, &inner)?;
-        let payload_bytes = postcard::to_allocvec(&Payload::EncryptedDm(encrypted))
-            .map_err(|error| CoreError::Network(format!("blob meta encode failed: {error}")))?;
-        let envelope = EnvelopeV1 {
-            version: WIRE_VERSION,
-            msg_id,
-            sender_id: *self.endpoint.id().as_bytes(),
-            recipient_id: peer_bytes,
-            timestamp_ms: unix_ms(),
-            ttl_sec,
-            padded_payload: pad_payload(&payload_bytes)?,
-        };
-        let frame = self.seal_frame(&envelope)?;
-        let (mut send, mut recv) = conn
-            .open_bi()
-            .await
-            .map_err(|error| CoreError::Network(format!("stream open failed: {error}")))?;
-        send.write_all(&frame)
-            .await
-            .map_err(|error| CoreError::Network(format!("blob meta send failed: {error}")))?;
-        send.finish()
-            .map_err(|error| CoreError::Network(format!("stream finish failed: {error}")))?;
-
-        let ack_frame = recv
-            .read_to_end(MAX_FRAME)
-            .await
-            .map_err(|error| CoreError::Network(format!("delivery ack failed: {error}")))?;
-        let ack_envelope = self.verify_frame(&ack_frame)?;
-        if ack_envelope.sender_id != peer_bytes {
-            return Err(CoreError::Network("ack sender mismatch".to_string()));
-        }
-        match decode_payload(&ack_envelope)? {
-            Payload::DeliveryAck { target_msg_id } if target_msg_id == msg_id => {
-                let msg_id_hex = hex_encode(&msg_id);
-                self.emit(ChatEvent::AckReceived {
-                    msg_id: msg_id_hex.clone(),
-                    delivered: true,
-                });
-                Ok(msg_id_hex)
-            }
-            _ => Err(CoreError::Network("unexpected reply to media message".to_string())),
-        }
+        self.send_encrypted_dm_with_ack(&conn, peer, msg_id, ttl_sec, &inner, None)
+            .await?;
+        let msg_id_hex = hex_encode(&msg_id);
+        self.emit(ChatEvent::AckReceived {
+            msg_id: msg_id_hex.clone(),
+            delivered: true,
+        });
+        Ok(msg_id_hex)
     }
 
     fn store_encrypted_blob(&self, hash: &[u8; 32], ciphertext: &[u8]) -> Result<(), CoreError> {
@@ -1133,64 +1058,28 @@ impl LucideTransport {
         .map_err(|error| CoreError::Network(format!("sender key connect failed: {error}")))?;
         self.ensure_conn_task(&conn, peer);
 
-        let peer_bytes = *peer.as_bytes();
-        if !self.e2ee.has_session(&peer_bytes) {
-            let bundle = self.fetch_prekey_bundle_on_conn(&conn, peer).await?;
-            self.e2ee.ensure_outbound_session(peer_bytes, bundle)?;
-        }
         let inner = InnerDmPayload::SenderKeyDistribution {
             topic_id: snapshot.topic_id,
             key_id: snapshot.key_id,
             chain_key: snapshot.chain_key,
             iteration: snapshot.iteration,
         };
-        let encrypted = self.e2ee.encrypt_dm(&peer_bytes, &inner)?;
         let msg_id: [u8; 16] = uuid::Uuid::now_v7().into_bytes();
-        let payload_bytes = postcard::to_allocvec(&Payload::EncryptedDm(encrypted))
-            .map_err(|error| CoreError::Network(format!("payload encode failed: {error}")))?;
-        let envelope = EnvelopeV1 {
-            version: WIRE_VERSION,
+        self.send_encrypted_dm_with_ack(
+            &conn,
+            peer,
             msg_id,
-            sender_id: *self.endpoint.id().as_bytes(),
-            recipient_id: peer_bytes,
-            timestamp_ms: unix_ms(),
-            ttl_sec: 0,
-            padded_payload: pad_payload(&payload_bytes)?,
-        };
-        let frame = self.seal_frame(&envelope)?;
-
-        let (mut send, mut recv) = conn
-            .open_bi()
-            .await
-            .map_err(|error| CoreError::Network(format!("sender key stream open failed: {error}")))?;
-        send.write_all(&frame)
-            .await
-            .map_err(|error| CoreError::Network(format!("sender key write failed: {error}")))?;
-        send.finish()
-            .map_err(|error| CoreError::Network(format!("sender key finish failed: {error}")))?;
-
-        let ack_raw = tokio::time::timeout(
-            Duration::from_secs(6),
-            recv.read_to_end(MAX_FRAME),
+            0,
+            &inner,
+            Some(Duration::from_secs(6)),
         )
-        .await
-        .map_err(|_| CoreError::Network("sender key ack timed out".to_string()))?
-        .map_err(|error| CoreError::Network(format!("sender key ack read failed: {error}")))?;
-        let ack_env = self.verify_frame(&ack_raw)?;
-        if ack_env.sender_id != peer_bytes {
-            return Err(CoreError::Network("unexpected sender key ack sender".to_string()));
-        }
-        match decode_payload(&ack_env)? {
-            Payload::DeliveryAck { target_msg_id } if target_msg_id == msg_id => {
-                state
-                    .distributed_to
-                    .lock()
-                    .expect("distributed_to lock poisoned")
-                    .insert(peer, snapshot.key_id);
-                Ok(())
-            }
-            _ => Err(CoreError::Network("unexpected sender key ack".to_string())),
-        }
+        .await?;
+        state
+            .distributed_to
+            .lock()
+            .expect("distributed_to lock poisoned")
+            .insert(peer, snapshot.key_id);
+        Ok(())
     }
 
     /// Faz 5.2c: Bilinen tüm grup üyelerine mevcut Sender Key'in dağıtılmış olmasını sağlar (best-effort).
@@ -1772,7 +1661,9 @@ impl LucideTransport {
                 }
             }
             Ok(Payload::PreKeyBundle(_)) => {}
-            Ok(Payload::GroupEncrypted(_)) | Ok(Payload::SenderKeyRequest { .. }) => {
+            Ok(Payload::GroupEncrypted(_))
+            | Ok(Payload::SenderKeyRequest { .. })
+            | Ok(Payload::SessionReset) => {
                 let _ = send.finish();
             }
             Ok(Payload::EncryptedDm(encrypted)) => {
@@ -1888,11 +1779,10 @@ impl LucideTransport {
                             let _ = send.finish();
                         }
                     }
-                    Err(error) => {
-                        self.emit(ChatEvent::Error {
-                            message: format!("E2EE decryption failed: {error}"),
-                        });
-                        let _ = send.finish();
+                    Err(_) => {
+                        // Oturum eşleşmiyorsa (örn. cihaz yeniden kurulduysa) göndericiye imzalı
+                        // SessionReset dön; gönderici anında yeni PQ-Hibrit el sıkışmayla tekrarlar.
+                        self.send_session_reset(&envelope, send).await;
                     }
                 }
             }
@@ -1919,6 +1809,102 @@ impl LucideTransport {
             ttl_sec: envelope.ttl_sec,
         });
         self.send_delivery_ack(envelope, send).await;
+    }
+
+    /// 1-1 PQ-Hibrit DM yükünü gönderir ve `DeliveryAck` bekler; karşı cihaz oturumunu
+    /// sıfırlamışsa (imzalı `Payload::SessionReset`), eski oturumu temizleyip taze PQ-Hibrit
+    /// el sıkışma ile tek seferlik otomatik yeniden gönderim yapar.
+    async fn send_encrypted_dm_with_ack(
+        self: &Arc<Self>,
+        conn: &Connection,
+        peer: EndpointId,
+        msg_id: [u8; 16],
+        ttl_sec: u32,
+        inner: &InnerDmPayload,
+        ack_timeout: Option<Duration>,
+    ) -> Result<(), CoreError> {
+        let peer_bytes = *peer.as_bytes();
+        for attempt in 0..2 {
+            if !self.e2ee.has_session(&peer_bytes) {
+                let bundle = self.fetch_prekey_bundle_on_conn(conn, peer).await?;
+                self.e2ee.ensure_outbound_session(peer_bytes, bundle)?;
+            }
+            let encrypted = self.e2ee.encrypt_dm(&peer_bytes, inner)?;
+            let payload_bytes = postcard::to_allocvec(&Payload::EncryptedDm(encrypted))
+                .map_err(|error| CoreError::Network(format!("payload encode failed: {error}")))?;
+            let envelope = EnvelopeV1 {
+                version: WIRE_VERSION,
+                msg_id,
+                sender_id: *self.endpoint.id().as_bytes(),
+                recipient_id: peer_bytes,
+                timestamp_ms: unix_ms(),
+                ttl_sec,
+                padded_payload: pad_payload(&payload_bytes)?,
+            };
+            let frame = self.seal_frame(&envelope)?;
+            let (mut send, mut recv) = conn
+                .open_bi()
+                .await
+                .map_err(|error| CoreError::Network(format!("stream open failed: {error}")))?;
+            send.write_all(&frame)
+                .await
+                .map_err(|error| CoreError::Network(format!("send failed: {error}")))?;
+            send.finish()
+                .map_err(|error| CoreError::Network(format!("stream finish failed: {error}")))?;
+
+            let ack_frame = match ack_timeout {
+                Some(dur) => tokio::time::timeout(dur, recv.read_to_end(MAX_FRAME))
+                    .await
+                    .map_err(|_| CoreError::Network("delivery ack timed out".to_string()))?
+                    .map_err(|error| CoreError::Network(format!("delivery ack failed: {error}")))?,
+                None => recv
+                    .read_to_end(MAX_FRAME)
+                    .await
+                    .map_err(|error| CoreError::Network(format!("delivery ack failed: {error}")))?,
+            };
+            let ack_envelope = self.verify_frame(&ack_frame)?;
+            if ack_envelope.sender_id != peer_bytes {
+                return Err(CoreError::Network("ack sender mismatch".to_string()));
+            }
+            match decode_payload(&ack_envelope)? {
+                Payload::DeliveryAck { target_msg_id } if target_msg_id == msg_id => {
+                    return Ok(());
+                }
+                Payload::SessionReset if attempt == 0 => {
+                    self.e2ee.reset_session(&peer_bytes);
+                    continue;
+                }
+                _ => {
+                    return Err(CoreError::Network("unexpected reply to message".to_string()));
+                }
+            }
+        }
+        Err(CoreError::Network("E2EE session reset retry exhausted".to_string()))
+    }
+
+    async fn send_session_reset(&self, envelope: &EnvelopeV1, mut send: SendStream) {
+        let reset = EnvelopeV1 {
+            version: WIRE_VERSION,
+            msg_id: uuid::Uuid::now_v7().into_bytes(),
+            sender_id: *self.endpoint.id().as_bytes(),
+            recipient_id: envelope.sender_id,
+            timestamp_ms: unix_ms(),
+            ttl_sec: 0,
+            padded_payload: match postcard::to_allocvec(&Payload::SessionReset)
+                .ok()
+                .and_then(|bytes| pad_payload(&bytes).ok())
+            {
+                Some(padded) => padded,
+                None => {
+                    let _ = send.finish();
+                    return;
+                }
+            },
+        };
+        if let Ok(frame) = self.seal_frame(&reset) {
+            let _ = send.write_all(&frame).await;
+            let _ = send.finish();
+        }
     }
 
     async fn send_delivery_ack(&self, envelope: &EnvelopeV1, mut send: SendStream) {
@@ -2912,6 +2898,37 @@ mod tests {
 
         let bob_info = bob.group_e2ee_info(&invite.topic_id).expect("bob info");
         assert!(bob_info.peer_keys_count >= 1);
+
+        alice.shutdown().await;
+        bob.shutdown().await;
+    }
+
+    /// Eş cihaz yeniden kurulup E2EE oturumunu kaybettiğinde `Payload::SessionReset`
+    /// üzerinden yeni PQ-Hibrit el sıkışma ile mesajın otomatik kurtarıldığını doğrular.
+    #[tokio::test]
+    async fn stale_e2ee_session_self_heals_after_peer_reinstall() {
+        let (alice, _, bob, bob_events) = test_topic_pair().await;
+
+        let bob_id = bob.endpoint_id().to_string();
+        let alice_bytes = *alice.endpoint_id().as_bytes();
+        alice
+            .send_text(&bob_id, "ilk-oturum".to_string(), None, 0)
+            .await
+            .expect("initial dm");
+
+        // Bob cihazını sıfırlamış gibi yerel 1-1 E2EE oturumunu sil.
+        bob.e2ee.reset_session(&alice_bytes);
+
+        // Alice eski oturumla gönderdiğinde Bob SessionReset döner, Alice otomatik yenileyip iletir.
+        alice
+            .send_text(&bob_id, "kurtarilan-mesaj".to_string(), None, 0)
+            .await
+            .expect("self-healed dm");
+
+        let found = bob_events.lock().expect("events").iter().any(|ev| {
+            matches!(ev, ChatEvent::MessageReceived { text, .. } if text == "kurtarilan-mesaj")
+        });
+        assert!(found, "bob must receive self-healed message after session reset");
 
         alice.shutdown().await;
         bob.shutdown().await;

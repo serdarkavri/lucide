@@ -247,6 +247,8 @@ fun ChatScreen(
                         color = LucidePalette.TextSecondary,
                         fontSize = 11.sp,
                         fontWeight = FontWeight.Medium,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
                     )
                 }
                 // Faz 4.2: 1-1 kisilerde PQ-Hibrit E2EE Guvenlik Numarasi dogrulama butonu.
@@ -1310,7 +1312,7 @@ private fun senderColorFor(senderId: String): Color {
 private fun chatKindLabel(kind: ChatKind): String = when (kind) {
     ChatKind.SAVED -> "Kayıtlı Mesajlar"
     ChatKind.CONTACT -> "Kişi"
-    ChatKind.GROUP -> "Grup · E2EE (Sender Keys)"
+    ChatKind.GROUP -> "Grup · E2EE"
     ChatKind.CHANNEL -> "Kanal"
 }
 

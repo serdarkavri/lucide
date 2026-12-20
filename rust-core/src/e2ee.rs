@@ -517,6 +517,15 @@ impl E2eeManager {
             .contains_key(peer_id)
     }
 
+    /// Eş cihaz yeniden kurulduğunda veya oturum senkronu bozulduğunda
+    /// eski 1-1 Double Ratchet oturumunu temizler (sonraki mesaj yeni PQ-Hibrit el sıkışma başlatır).
+    pub(crate) fn reset_session(&self, peer_id: &[u8; 32]) {
+        let mut guard = self.state.lock().expect("e2ee lock poisoned");
+        if guard.sessions.remove(peer_id).is_some() {
+            self.persist_locked(&guard);
+        }
+    }
+
     /// Eşin doğrulanmış PQ PreKey paketini önbelleğe alır ve şifreli diske kaydeder.
     pub(crate) fn store_peer_bundle(
         &self,
