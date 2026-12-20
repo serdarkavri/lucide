@@ -483,6 +483,31 @@ class AppViewModel(private val application: Application) : ViewModel() {
             is ChatEvent.ReadReceived -> {
                 markMessageRead(event.msgId)
             }
+            is ChatEvent.ReactionReceived -> {
+                applyRemoteReaction(
+                    topicId = event.topicId,
+                    senderId = event.senderId,
+                    targetRemoteMsgId = event.targetMsgId,
+                    emoji = event.emoji,
+                    remove = event.remove,
+                )
+            }
+            is ChatEvent.MessageEdited -> {
+                applyRemoteEdit(
+                    topicId = event.topicId,
+                    senderId = event.senderId,
+                    targetRemoteMsgId = event.targetMsgId,
+                    newBody = event.newBody,
+                    editedAtMs = event.editedAtMs.toLong(),
+                )
+            }
+            is ChatEvent.MessageDeleted -> {
+                applyRemoteDelete(
+                    topicId = event.topicId,
+                    senderId = event.senderId,
+                    targetRemoteMsgId = event.targetMsgId,
+                )
+            }
             is ChatEvent.PeerStatusChanged -> {
                 refreshP2pStatus()
                 if (event.online) {
@@ -1657,6 +1682,119 @@ class AppViewModel(private val application: Application) : ViewModel() {
         persistCurrent()
     }
 
+    private fun resolveWireTarget(chat: Chat?, message: LocalMessage): Triple<String, Boolean, String>? {
+        if (chat == null) return null
+        val remoteMsgId = message.remoteMsgId ?: localToRemoteMsgIds[message.id] ?: return null
+        return when (chat.kind) {
+            ChatKind.CONTACT -> {
+                val peerId = chat.accountId?.takeIf { it.isNotBlank() } ?: return null
+                Triple(peerId, false, remoteMsgId)
+            }
+            ChatKind.GROUP -> {
+                val topicId = chat.topicId?.takeIf { it.isNotBlank() } ?: return null
+                Triple(topicId, true, remoteMsgId)
+            }
+            else -> null
+        }
+    }
+
+    private fun findTargetMessageIndex(
+        state: AppUiState,
+        topicId: String?,
+        targetRemoteMsgId: String,
+    ): Int {
+        val mappedLocalId = remoteMsgIds[targetRemoteMsgId]
+        val topicChatId = topicId?.let { tid ->
+            state.chats.firstOrNull { it.topicId.equals(tid, ignoreCase = true) }?.id
+        }
+        return state.messages.indexOfFirst { msg ->
+            val idMatches = (mappedLocalId != null && msg.id == mappedLocalId) ||
+                msg.remoteMsgId.equals(targetRemoteMsgId, ignoreCase = true) ||
+                msg.id.equals(targetRemoteMsgId, ignoreCase = true)
+            idMatches && (topicChatId == null || msg.chatId == topicChatId)
+        }
+    }
+
+    private fun applyRemoteReaction(
+        topicId: String?,
+        senderId: String,
+        targetRemoteMsgId: String,
+        emoji: String,
+        remove: Boolean,
+    ) {
+        val cleanEmoji = emoji.trim()
+        if (cleanEmoji.isEmpty()) return
+        val current = _uiState.value
+        val index = findTargetMessageIndex(current, topicId, targetRemoteMsgId)
+        if (index < 0) return
+        val target = current.messages[index]
+        val existing = target.reactions[cleanEmoji].orEmpty()
+        val updatedSenders = if (remove) {
+            existing - senderId
+        } else if (senderId in existing) {
+            existing
+        } else {
+            existing + senderId
+        }
+        val updatedReactions = LinkedHashMap<String, List<String>>()
+        target.reactions.forEach { (key, senders) ->
+            if (key == cleanEmoji) {
+                if (updatedSenders.isNotEmpty()) updatedReactions[key] = updatedSenders
+            } else {
+                updatedReactions[key] = senders
+            }
+        }
+        if (cleanEmoji !in target.reactions && updatedSenders.isNotEmpty()) {
+            updatedReactions[cleanEmoji] = updatedSenders
+        }
+        val messages = current.messages.toMutableList()
+        messages[index] = target.copy(reactions = updatedReactions)
+        _uiState.update { it.copy(messages = messages) }
+        persistCurrent()
+    }
+
+    private fun applyRemoteEdit(
+        topicId: String?,
+        senderId: String,
+        targetRemoteMsgId: String,
+        newBody: String,
+        editedAtMs: Long,
+    ) {
+        val cleaned = newBody.trim()
+        if (cleaned.isEmpty()) return
+        val current = _uiState.value
+        val index = findTargetMessageIndex(current, topicId, targetRemoteMsgId)
+        if (index < 0) return
+        val target = current.messages[index]
+        // Güvenlik kuralı: yalnızca mesajın gerçek Ed25519 göndericisi içeriği düzenleyebilir.
+        if (!target.senderId.equals(senderId, ignoreCase = true)) return
+        val messages = current.messages.toMutableList()
+        messages[index] = target.copy(
+            body = cleaned,
+            editedAtMs = editedAtMs.takeIf { it > 0L } ?: System.currentTimeMillis(),
+        )
+        val chats = LocalChatStore.refreshChatPreviews(current.chats, messages)
+        _uiState.update { it.copy(messages = messages, chats = chats) }
+        persistCurrent()
+    }
+
+    private fun applyRemoteDelete(
+        topicId: String?,
+        senderId: String,
+        targetRemoteMsgId: String,
+    ) {
+        val current = _uiState.value
+        val index = findTargetMessageIndex(current, topicId, targetRemoteMsgId)
+        if (index < 0) return
+        val target = current.messages[index]
+        // Güvenlik kuralı: yalnızca mesajın gerçek Ed25519 göndericisi herkesten silebilir.
+        if (!target.senderId.equals(senderId, ignoreCase = true)) return
+        val messages = current.messages.filterNot { it.id == target.id }
+        val chats = LocalChatStore.refreshChatPreviews(current.chats, messages)
+        _uiState.update { it.copy(messages = messages, chats = chats) }
+        persistCurrent()
+    }
+
     fun toggleReaction(messageId: String, rawEmoji: String) {
         val emoji = rawEmoji.trim()
         if (emoji.isEmpty()) return
@@ -1664,7 +1802,8 @@ class AppViewModel(private val application: Application) : ViewModel() {
         val target = current.messages.firstOrNull { it.id == messageId } ?: return
         val senderId = currentSenderId()
         val existing = target.reactions[emoji].orEmpty()
-        val updatedSenders = if (senderId in existing) existing - senderId else existing + senderId
+        val removed = senderId in existing
+        val updatedSenders = if (removed) existing - senderId else existing + senderId
         val updatedReactions = LinkedHashMap<String, List<String>>()
         target.reactions.forEach { (key, senders) ->
             if (key == emoji) {
@@ -1681,6 +1820,41 @@ class AppViewModel(private val application: Application) : ViewModel() {
         }
         _uiState.update { it.copy(messages = messages) }
         persistCurrent()
+
+        val chat = current.chats.firstOrNull { it.id == target.chatId }
+        val wire = resolveWireTarget(chat, target) ?: return
+        scope.launch(Dispatchers.IO) {
+            val active = synchronized(nodeLock) { node } ?: return@launch
+            runCatching {
+                active.sendReaction(wire.first, wire.second, wire.third, emoji, removed)
+            }
+        }
+    }
+
+    fun editMessage(messageId: String, rawBody: String) {
+        val newBody = rawBody.trim()
+        if (newBody.isEmpty()) return
+        val current = _uiState.value
+        val target = current.messages.firstOrNull { it.id == messageId } ?: return
+        val ownId = currentSenderId()
+        if (target.senderId != ownId || target.attachmentPath != null) return
+        if (target.body == newBody) return
+        val editedAt = System.currentTimeMillis()
+        val messages = current.messages.map { message ->
+            if (message.id == messageId) message.copy(body = newBody, editedAtMs = editedAt) else message
+        }
+        val chats = LocalChatStore.refreshChatPreviews(current.chats, messages)
+        _uiState.update { it.copy(messages = messages, chats = chats) }
+        persistCurrent()
+
+        val chat = current.chats.firstOrNull { it.id == target.chatId }
+        val wire = resolveWireTarget(chat, target) ?: return
+        scope.launch(Dispatchers.IO) {
+            val active = synchronized(nodeLock) { node } ?: return@launch
+            runCatching {
+                active.editMessage(wire.first, wire.second, wire.third, newBody)
+            }
+        }
     }
 
     fun setChatTtl(chatId: String, ttlSec: Int) {
@@ -1697,11 +1871,23 @@ class AppViewModel(private val application: Application) : ViewModel() {
 
     fun deleteMessage(messageId: String) {
         val current = _uiState.value
-        if (current.messages.none { it.id == messageId }) return
+        val target = current.messages.firstOrNull { it.id == messageId } ?: return
+        val chat = current.chats.firstOrNull { it.id == target.chatId }
+        val ownId = currentSenderId()
+        val wire = if (target.senderId == ownId) resolveWireTarget(chat, target) else null
         val messages = current.messages.filterNot { it.id == messageId }
         val chats = LocalChatStore.refreshChatPreviews(current.chats, messages)
         _uiState.update { it.copy(messages = messages, chats = chats) }
         persistCurrent()
+
+        if (wire != null) {
+            scope.launch(Dispatchers.IO) {
+                val active = synchronized(nodeLock) { node } ?: return@launch
+                runCatching {
+                    active.deleteMessageForEveryone(wire.first, wire.second, wire.third)
+                }
+            }
+        }
     }
 
     fun purgeExpiredMessages() {

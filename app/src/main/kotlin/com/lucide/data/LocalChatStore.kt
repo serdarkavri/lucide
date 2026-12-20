@@ -48,6 +48,7 @@ data class LocalMessage(
     val attachmentSize: Long = 0L,
     val voiceDurationMs: Int = 0,
     val voiceWaveform: List<Int> = emptyList(),
+    val editedAtMs: Long? = null,
 ) {
     fun isExpired(nowMs: Long): Boolean = expiresAtMs != null && expiresAtMs <= nowMs
 }
@@ -225,6 +226,11 @@ class LocalChatStore(private val filesDir: File) {
                     } else {
                         null
                     }
+                    val editedAtMs = if (item.has("editedAtMs") && !item.isNull("editedAtMs")) {
+                        item.optLong("editedAtMs").takeIf { it > 0L }
+                    } else {
+                        null
+                    }
                     add(
                         LocalMessage(
                             id = id,
@@ -251,6 +257,7 @@ class LocalChatStore(private val filesDir: File) {
                                     }
                                 }
                             },
+                            editedAtMs = editedAtMs,
                         )
                     )
                 }
@@ -348,6 +355,7 @@ class LocalChatStore(private val filesDir: File) {
                                 if (message.voiceWaveform.isNotEmpty()) {
                                     put("voiceWaveform", JSONArray().apply { message.voiceWaveform.forEach { put(it) } })
                                 }
+                                message.editedAtMs?.let { put("editedAtMs", it) }
                             }
                         )
                     }

@@ -132,6 +132,7 @@ fun ChatScreen(
     ) -> Unit = { _, _, _, _, _, _, _, _ -> },
     onTogglePin: (String) -> Unit,
     onToggleReaction: (String, String) -> Unit,
+    onEdit: (String, String) -> Unit = { _, _ -> },
     onSetTtl: (Int) -> Unit,
     onDelete: (String) -> Unit,
     onPurgeExpired: () -> Unit,
@@ -153,6 +154,7 @@ fun ChatScreen(
 
     var input by remember(chat.id) { mutableStateOf("") }
     var replyTarget by remember(chat.id) { mutableStateOf<LocalMessage?>(null) }
+    var editTarget by remember(chat.id) { mutableStateOf<LocalMessage?>(null) }
     var actionTarget by remember(chat.id) { mutableStateOf<LocalMessage?>(null) }
     var ttlMenuOpen by remember(chat.id) { mutableStateOf(false) }
     var inviteQrVisible by remember(chat.id) { mutableStateOf(false) }
@@ -558,6 +560,57 @@ fun ChatScreen(
                     }
                 }
 
+                editTarget?.let { editing ->
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .background(LucidePalette.SurfaceVariant)
+                            .padding(horizontal = 12.dp, vertical = 7.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .width(2.dp)
+                                .height(26.dp)
+                                .background(LucidePalette.Accent),
+                        )
+                        Spacer(Modifier.width(9.dp))
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = "DÜZENLENİYOR",
+                                color = LucidePalette.Accent,
+                                fontSize = 9.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                letterSpacing = 0.8.sp,
+                            )
+                            Text(
+                                text = editing.body,
+                                color = LucidePalette.TextPrimary,
+                                fontSize = 12.sp,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                        Box(
+                            modifier = Modifier
+                                .size(26.dp)
+                                .clip(CircleShape)
+                                .clickable {
+                                    editTarget = null
+                                    input = ""
+                                },
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Icon(
+                                imageVector = LucideIcons.X,
+                                contentDescription = "Düzenlemeyi iptal et",
+                                tint = LucidePalette.TextSecondary,
+                                modifier = Modifier.size(15.dp),
+                            )
+                        }
+                    }
+                }
+
                 val channelReadOnly =
                     chat.kind == ChatKind.CHANNEL && chat.ownerId != null && chat.ownerId != ownSenderId
 
@@ -653,23 +706,31 @@ fun ChatScreen(
                     )
                     Spacer(Modifier.width(8.dp))
                     val canSend = input.isNotBlank()
-                    if (canSend || !canAttachMedia) {
+                    val isEditing = editTarget != null
+                    if (canSend || !canAttachMedia || isEditing) {
                         Box(
                             modifier = Modifier
                                 .size(46.dp)
                                 .clip(CircleShape)
                                 .background(if (canSend) LucidePalette.Accent else LucidePalette.SurfaceVariant)
                                 .clickable(enabled = canSend) {
-                                    val replyToId = replyTarget?.id
-                                    onSend(input.trim(), replyToId)
-                                    input = ""
-                                    replyTarget = null
+                                    val editing = editTarget
+                                    if (editing != null) {
+                                        onEdit(editing.id, input.trim())
+                                        editTarget = null
+                                        input = ""
+                                    } else {
+                                        val replyToId = replyTarget?.id
+                                        onSend(input.trim(), replyToId)
+                                        input = ""
+                                        replyTarget = null
+                                    }
                                 },
                             contentAlignment = Alignment.Center,
                         ) {
                             Icon(
-                                imageVector = LucideIcons.Send,
-                                contentDescription = "Gönder",
+                                imageVector = if (isEditing) LucideIcons.Check else LucideIcons.Send,
+                                contentDescription = if (isEditing) "Kaydet" else "Gönder",
                                 tint = if (canSend) LucidePalette.OnAccent else LucidePalette.TextSecondary,
                                 modifier = Modifier.size(20.dp),
                             )
@@ -819,10 +880,23 @@ fun ChatScreen(
                         icon = LucideIcons.Reply,
                         label = "Yanıtla",
                         onClick = {
+                            editTarget = null
                             replyTarget = target
                             actionTarget = null
                         },
                     )
+                    if (target.senderId == ownSenderId && target.attachmentPath == null) {
+                        ActionDialogRow(
+                            icon = LucideIcons.Pencil,
+                            label = "Düzenle",
+                            onClick = {
+                                replyTarget = null
+                                editTarget = target
+                                input = target.body
+                                actionTarget = null
+                            },
+                        )
+                    }
                     ActionDialogRow(
                         icon = LucideIcons.Pin,
                         label = if (target.pinned) "Sabitlemeyi Kaldır" else "Sabitle",
@@ -840,12 +914,18 @@ fun ChatScreen(
                             actionTarget = null
                         },
                     )
+                    val deleteForAll = target.senderId == ownSenderId &&
+                        (chat.kind == ChatKind.CONTACT || chat.kind == ChatKind.GROUP)
                     ActionDialogRow(
                         icon = LucideIcons.Trash,
-                        label = "Sil",
+                        label = if (deleteForAll) "Herkesten Sil" else "Sil",
                         tint = LucidePalette.Error,
                         onClick = {
                             if (replyTarget?.id == target.id) replyTarget = null
+                            if (editTarget?.id == target.id) {
+                                editTarget = null
+                                input = ""
+                            }
                             onDelete(target.id)
                             actionTarget = null
                         },
@@ -1020,6 +1100,13 @@ private fun MessageBubble(
                                 fontWeight = FontWeight.SemiBold,
                             )
                             Spacer(Modifier.width(6.dp))
+                        }
+                        if (message.editedAtMs != null) {
+                            Text(
+                                text = "düzenlendi · ",
+                                color = LucidePalette.TextSecondary,
+                                fontSize = 10.sp,
+                            )
                         }
                         Text(
                             text = formatMessageTime(message.timestampMs),

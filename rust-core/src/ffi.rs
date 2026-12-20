@@ -371,6 +371,66 @@ impl LucideNode {
             .map_err(|_| CoreError::Network("mailbox sync timed out".to_string()))?
     }
 
+    /// Faz 7.1: 1-1 DM veya E2EE gruba şifreli emoji tepkisi gönderir/kaldırır.
+    pub fn send_reaction(
+        &self,
+        target_id: String,
+        is_topic: bool,
+        target_msg_id: String,
+        emoji: String,
+        remove: bool,
+    ) -> Result<(), CoreError> {
+        let transport = self.transport.clone();
+        core_runtime()
+            .block_on(async move {
+                tokio::time::timeout(
+                    SEND_TIMEOUT,
+                    transport.send_reaction(&target_id, is_topic, &target_msg_id, emoji, remove),
+                )
+                .await
+            })
+            .map_err(|_| CoreError::Network("reaction send timed out".to_string()))?
+    }
+
+    /// Faz 7.1: Gönderenin kendi mesajını 1-1 DM veya E2EE grupta şifreli düzenler.
+    pub fn edit_message(
+        &self,
+        target_id: String,
+        is_topic: bool,
+        target_msg_id: String,
+        new_body: String,
+    ) -> Result<(), CoreError> {
+        let transport = self.transport.clone();
+        core_runtime()
+            .block_on(async move {
+                tokio::time::timeout(
+                    SEND_TIMEOUT,
+                    transport.edit_message(&target_id, is_topic, &target_msg_id, new_body),
+                )
+                .await
+            })
+            .map_err(|_| CoreError::Network("message edit timed out".to_string()))?
+    }
+
+    /// Faz 7.1: Gönderenin kendi mesajını 1-1 DM veya E2EE grupta herkesten siler.
+    pub fn delete_message_for_everyone(
+        &self,
+        target_id: String,
+        is_topic: bool,
+        target_msg_id: String,
+    ) -> Result<(), CoreError> {
+        let transport = self.transport.clone();
+        core_runtime()
+            .block_on(async move {
+                tokio::time::timeout(
+                    SEND_TIMEOUT,
+                    transport.delete_message_for_everyone(&target_id, is_topic, &target_msg_id),
+                )
+                .await
+            })
+            .map_err(|_| CoreError::Network("message delete timed out".to_string()))?
+    }
+
     /// Gracefully closes the QUIC endpoint and stops all transport tasks.
     pub fn shutdown(&self) {
         core_runtime().block_on(self.transport.shutdown());

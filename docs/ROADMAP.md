@@ -96,3 +96,10 @@
 - [x] `lucide-node` düğümleri arası gerçek zamanlı `iroh-gossip` (`/lucide/node-mesh/1`) + `/lucide/sync/1` anti-entropy `@kullanıcıadı` çoğaltması
 - [x] Deterministik CRDT çakışma çözümü (varış sırasından bağımsız tek sahip yakınsaması) + düğüm kapanışına dayanıklılık testi
 - [x] `lucide-node` CLI `--data-dir`, `--peers` / `LUCIDE_PEERS`, `--private` modları ve Linux `x86_64` / `aarch64` CI ikilileri + `docs/SERVICE_NODE.md`
+
+## Faz 7 — Zengin Mesaj Etkileşimleri
+### Faz 7.1 — Şifreli P2P Tepkiler, Düzenleme ve Herkesten Silme (TAMAMLANDI)
+- [x] `InnerDmPayload` ve `InnerGroupPayload` geriye uyumlu `Reaction`, `Edit`, `Delete` varyantları (sıfır yeni crate)
+- [x] 1-1 PQ-Hibrit DM (+ çevrimdışı `/lucide/mailbox/1` yedeği) ve Grup E2EE (Sender Keys) üzerinden şifreli tepki, düzenleme ve herkesten silme
+- [x] Ed25519 gönderici kimliği doğrulaması: yalnızca mesajın gerçek sahibi kendi mesajını düzenleyebilir veya herkesten silebilir
+- [x] `ChatScreen`: "Düzenle" aksiyonu, "DÜZENLENİYOR" yazma çubuğu, "Herkesten Sil" etiketi ve balonda "düzenlendi · " göstergesi

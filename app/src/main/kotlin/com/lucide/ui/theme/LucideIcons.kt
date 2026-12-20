@@ -118,6 +118,19 @@ object LucideIcons {
         }
     }
 
+    val Pencil: ImageVector by lazy {
+        strokeIcon("Pencil") {
+            moveTo(17f, 3f)
+            lineTo(21f, 7f)
+            lineTo(8f, 20f)
+            lineTo(3f, 21f)
+            lineTo(4f, 16f)
+            close()
+            moveTo(14.5f, 5.5f)
+            lineTo(18.5f, 9.5f)
+        }
+    }
+
     val ArrowLeft: ImageVector by lazy {
         strokeIcon("ArrowLeft") {
             moveTo(19f, 12f)

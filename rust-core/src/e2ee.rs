@@ -110,6 +110,21 @@ pub(crate) enum InnerDmPayload {
         chain_key: [u8; 32],
         iteration: u32,
     },
+    /// Faz 7.1: Şifreli 1-1 emoji tepkisi ekleme/kaldırma.
+    Reaction {
+        target_msg_id: [u8; 16],
+        emoji: String,
+        remove: bool,
+    },
+    /// Faz 7.1: Gönderenin kendi 1-1 mesajını düzenlemesi.
+    Edit {
+        target_msg_id: [u8; 16],
+        new_body: String,
+    },
+    /// Faz 7.1: Gönderenin kendi 1-1 mesajını herkesten silmesi.
+    Delete {
+        target_msg_id: [u8; 16],
+    },
 }
 
 /// Faz 5.2c: `/lucide/gossip/1` üzerinde taşınan Sender Keys şifreli grup mesajı.
@@ -130,6 +145,21 @@ pub(crate) enum InnerGroupPayload {
         body: String,
         reply_to: Option<[u8; 16]>,
         sender_name: Option<String>,
+    },
+    /// Faz 7.1: Şifreli grup emoji tepkisi ekleme/kaldırma.
+    Reaction {
+        target_msg_id: [u8; 16],
+        emoji: String,
+        remove: bool,
+    },
+    /// Faz 7.1: Gönderenin kendi grup mesajını düzenlemesi.
+    Edit {
+        target_msg_id: [u8; 16],
+        new_body: String,
+    },
+    /// Faz 7.1: Gönderenin kendi grup mesajını herkesten silmesi.
+    Delete {
+        target_msg_id: [u8; 16],
     },
 }
 
@@ -1564,15 +1594,18 @@ mod tests {
         // Sıra dışı teslimat: önce 2, sonra 0, sonra 1
         match bob.decrypt_group(topic_id, alice_id, &c2).expect("dec 2") {
             InnerGroupPayload::Text { body, .. } => assert_eq!(body, "mesaj-2"),
+            other => panic!("unexpected group payload: {other:?}"),
         }
         match bob.decrypt_group(topic_id, alice_id, &c0).expect("dec 0") {
             InnerGroupPayload::Text { body, sender_name, .. } => {
                 assert_eq!(body, "mesaj-0");
                 assert_eq!(sender_name.as_deref(), Some("Alice"));
             }
+            other => panic!("unexpected group payload: {other:?}"),
         }
         match bob.decrypt_group(topic_id, alice_id, &c1).expect("dec 1") {
             InnerGroupPayload::Text { body, .. } => assert_eq!(body, "mesaj-1"),
+            other => panic!("unexpected group payload: {other:?}"),
         }
 
         // Aynı mesaj tekrar gelirse reddedilmeli (replay koruması)
@@ -1617,6 +1650,7 @@ mod tests {
             .expect("store 2");
         match bob.decrypt_group(topic_id, alice_id, &after_rotate).expect("dec after rotate") {
             InnerGroupPayload::Text { body, .. } => assert_eq!(body, "yeni-donem"),
+            other => panic!("unexpected group payload: {other:?}"),
         }
     }
 

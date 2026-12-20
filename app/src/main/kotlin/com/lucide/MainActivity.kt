@@ -144,6 +144,7 @@ class MainActivity : ComponentActivity() {
                                 },
                                 onTogglePin = viewModel::togglePin,
                                 onToggleReaction = viewModel::toggleReaction,
+                                onEdit = viewModel::editMessage,
                                 onSetTtl = { ttlSec -> viewModel.setChatTtl(chat.id, ttlSec) },
                                 onDelete = viewModel::deleteMessage,
                                 onPurgeExpired = viewModel::purgeExpiredMessages,

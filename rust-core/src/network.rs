@@ -142,6 +142,28 @@ pub enum ChatEvent {
         sender_id: String,
         msg_id: String,
     },
+    /// Faz 7.1: Doğrulanmış şifreli emoji tepkisi alındı (1-1 DM veya Grup).
+    ReactionReceived {
+        topic_id: Option<String>,
+        sender_id: String,
+        target_msg_id: String,
+        emoji: String,
+        remove: bool,
+    },
+    /// Faz 7.1: Gönderen kendi mesajını düzenledi (1-1 DM veya Grup).
+    MessageEdited {
+        topic_id: Option<String>,
+        sender_id: String,
+        target_msg_id: String,
+        new_body: String,
+        edited_at_ms: u64,
+    },
+    /// Faz 7.1: Gönderen kendi mesajını herkesten sildi (1-1 DM veya Grup).
+    MessageDeleted {
+        topic_id: Option<String>,
+        sender_id: String,
+        target_msg_id: String,
+    },
     /// Taşıma katmanında geri kazanılabilir bir hata oluştu.
     Error {
         message: String,
@@ -1299,6 +1321,264 @@ impl LucideTransport {
         Ok(hex_encode(&msg_id))
     }
 
+    /// Faz 7.1: 1-1 PQ-Hibrit DM kontrol çerçevesi (tepki/düzenleme/silme) gönderir;
+    /// eş çevrimdışıysa ve oturum mevcutsa topluluk posta kutusuna (/lucide/mailbox/1) bırakır.
+    async fn send_dm_control_payload(
+        self: &Arc<Self>,
+        peer_id: &str,
+        inner: InnerDmPayload,
+    ) -> Result<(), CoreError> {
+        if self.closed.load(Ordering::Acquire) {
+            return Err(CoreError::Network("transport is closed".to_string()));
+        }
+        let peer = parse_endpoint_id(peer_id)?;
+        if peer == self.endpoint.id() {
+            return Ok(());
+        }
+        let peer_bytes = *peer.as_bytes();
+        let msg_id: [u8; 16] = uuid::Uuid::now_v7().into_bytes();
+        match self.endpoint.connect(EndpointAddr::new(peer), DM_ALPN).await {
+            Ok(conn) => {
+                self.ensure_conn_task(&conn, peer);
+                self.send_encrypted_dm_with_ack(
+                    &conn,
+                    peer,
+                    msg_id,
+                    0,
+                    &inner,
+                    Some(Duration::from_secs(10)),
+                )
+                .await
+            }
+            Err(error) => {
+                if self.e2ee.has_session(&peer_bytes) && !self.service_nodes_snapshot().is_empty() {
+                    let encrypted = self.e2ee.encrypt_dm(&peer_bytes, &inner)?;
+                    let payload_bytes = postcard::to_allocvec(&Payload::EncryptedDm(encrypted))
+                        .map_err(|e| CoreError::Network(format!("payload encode failed: {e}")))?;
+                    let envelope = EnvelopeV1 {
+                        version: WIRE_VERSION,
+                        msg_id,
+                        sender_id: *self.endpoint.id().as_bytes(),
+                        recipient_id: peer_bytes,
+                        timestamp_ms: unix_ms(),
+                        ttl_sec: 0,
+                        padded_payload: pad_payload(&payload_bytes)?,
+                    };
+                    let frame = self.seal_frame(&envelope)?;
+                    if self.deposit_to_mailbox(peer_bytes, msg_id, frame).await? > 0 {
+                        return Ok(());
+                    }
+                }
+                Err(CoreError::Network(format!("peer unreachable: {error}")))
+            }
+        }
+    }
+
+    /// Faz 7.1: Grup E2EE (Sender Keys) üzerinden şifreli kontrol çerçevesi yayınlar.
+    async fn send_group_control_payload(
+        self: &Arc<Self>,
+        topic_id_hex: &str,
+        inner: InnerGroupPayload,
+    ) -> Result<(), CoreError> {
+        if self.closed.load(Ordering::Acquire) {
+            return Err(CoreError::Network("transport is closed".to_string()));
+        }
+        let topic_id = hex_decode::<32>(topic_id_hex.trim())
+            .ok_or_else(|| CoreError::Network("invalid topic id".to_string()))?;
+        let state = self
+            .topics
+            .lock()
+            .expect("topics lock poisoned")
+            .get(&topic_id)
+            .cloned()
+            .ok_or_else(|| CoreError::Network("topic not joined".to_string()))?;
+        if state.is_channel {
+            return Err(CoreError::Network(
+                "interactive message edits/reactions are only supported in DM and E2EE groups"
+                    .to_string(),
+            ));
+        }
+        self.ensure_group_keys_distributed(&state).await;
+        let encrypted = self.e2ee.encrypt_group(topic_id, &inner)?;
+        let payload_bytes = postcard::to_allocvec(&Payload::GroupEncrypted(encrypted))
+            .map_err(|error| CoreError::Network(format!("payload encode failed: {error}")))?;
+        let envelope = EnvelopeV1 {
+            version: WIRE_VERSION,
+            msg_id: uuid::Uuid::now_v7().into_bytes(),
+            sender_id: *self.endpoint.id().as_bytes(),
+            recipient_id: topic_id,
+            timestamp_ms: unix_ms(),
+            ttl_sec: 0,
+            padded_payload: pad_payload(&payload_bytes)?,
+        };
+        let frame = self.seal_frame(&envelope)?;
+        state
+            .sender
+            .broadcast(Bytes::from(frame))
+            .await
+            .map_err(|error| CoreError::Network(format!("topic broadcast failed: {error}")))
+    }
+
+    /// Faz 7.1: 1-1 DM veya E2EE gruba şifreli emoji tepkisi ekler/kaldırır.
+    pub(crate) async fn send_reaction(
+        self: &Arc<Self>,
+        target_id: &str,
+        is_topic: bool,
+        target_msg_id_hex: &str,
+        emoji: String,
+        remove: bool,
+    ) -> Result<(), CoreError> {
+        let emoji = sanitize_reaction_emoji(&emoji)
+            .ok_or_else(|| CoreError::InvalidConfig("invalid reaction emoji".to_string()))?;
+        let target_msg_id = hex_decode::<16>(target_msg_id_hex.trim()).ok_or_else(|| {
+            CoreError::Network(format!("invalid target msg_id: {target_msg_id_hex}"))
+        })?;
+        if is_topic {
+            self.send_group_control_payload(
+                target_id,
+                InnerGroupPayload::Reaction {
+                    target_msg_id,
+                    emoji,
+                    remove,
+                },
+            )
+            .await
+        } else {
+            self.send_dm_control_payload(
+                target_id,
+                InnerDmPayload::Reaction {
+                    target_msg_id,
+                    emoji,
+                    remove,
+                },
+            )
+            .await
+        }
+    }
+
+    /// Faz 7.1: Gönderenin kendi mesajını 1-1 DM veya E2EE grupta şifreli olarak düzenler.
+    pub(crate) async fn edit_message(
+        self: &Arc<Self>,
+        target_id: &str,
+        is_topic: bool,
+        target_msg_id_hex: &str,
+        new_body: String,
+    ) -> Result<(), CoreError> {
+        let new_body = new_body.trim().to_string();
+        if new_body.is_empty() {
+            return Err(CoreError::InvalidConfig(
+                "edited message must not be empty".to_string(),
+            ));
+        }
+        if new_body.len() > MAX_PAYLOAD {
+            return Err(CoreError::Network(format!(
+                "message exceeds maximum size of {MAX_PAYLOAD} bytes"
+            )));
+        }
+        let target_msg_id = hex_decode::<16>(target_msg_id_hex.trim()).ok_or_else(|| {
+            CoreError::Network(format!("invalid target msg_id: {target_msg_id_hex}"))
+        })?;
+        if is_topic {
+            self.send_group_control_payload(
+                target_id,
+                InnerGroupPayload::Edit {
+                    target_msg_id,
+                    new_body,
+                },
+            )
+            .await
+        } else {
+            self.send_dm_control_payload(
+                target_id,
+                InnerDmPayload::Edit {
+                    target_msg_id,
+                    new_body,
+                },
+            )
+            .await
+        }
+    }
+
+    /// Faz 7.1: Gönderenin kendi mesajını 1-1 DM veya E2EE grupta herkesten siler.
+    pub(crate) async fn delete_message_for_everyone(
+        self: &Arc<Self>,
+        target_id: &str,
+        is_topic: bool,
+        target_msg_id_hex: &str,
+    ) -> Result<(), CoreError> {
+        let target_msg_id = hex_decode::<16>(target_msg_id_hex.trim()).ok_or_else(|| {
+            CoreError::Network(format!("invalid target msg_id: {target_msg_id_hex}"))
+        })?;
+        if is_topic {
+            self.send_group_control_payload(target_id, InnerGroupPayload::Delete { target_msg_id })
+                .await
+        } else {
+            self.send_dm_control_payload(target_id, InnerDmPayload::Delete { target_msg_id })
+                .await
+        }
+    }
+
+    /// Çözülmüş grup yükünü (metin/tepki/düzenleme/silme) ilgili `ChatEvent` olarak yayar.
+    fn emit_group_payload(&self, state: &TopicState, envelope: &EnvelopeV1, payload: InnerGroupPayload) {
+        let topic_id = hex_encode(&state.topic_id);
+        let sender_id = hex_encode(&envelope.sender_id);
+        match payload {
+            InnerGroupPayload::Text {
+                body,
+                reply_to,
+                sender_name,
+            } => {
+                self.emit(ChatEvent::TopicMessageReceived {
+                    topic_id,
+                    msg_id: hex_encode(&envelope.msg_id),
+                    sender_id,
+                    sender_name: sanitize_display_name(sender_name),
+                    body,
+                    reply_to: reply_to.map(|reply| hex_encode(&reply)),
+                    timestamp_ms: envelope.timestamp_ms,
+                    ttl_sec: envelope.ttl_sec,
+                });
+            }
+            InnerGroupPayload::Reaction {
+                target_msg_id,
+                emoji,
+                remove,
+            } => {
+                if let Some(emoji) = sanitize_reaction_emoji(&emoji) {
+                    self.emit(ChatEvent::ReactionReceived {
+                        topic_id: Some(topic_id),
+                        sender_id,
+                        target_msg_id: hex_encode(&target_msg_id),
+                        emoji,
+                        remove,
+                    });
+                }
+            }
+            InnerGroupPayload::Edit {
+                target_msg_id,
+                new_body,
+            } => {
+                let trimmed = new_body.trim().to_string();
+                if !trimmed.is_empty() && trimmed.len() <= MAX_PAYLOAD {
+                    self.emit(ChatEvent::MessageEdited {
+                        topic_id: Some(topic_id),
+                        sender_id,
+                        target_msg_id: hex_encode(&target_msg_id),
+                        new_body: trimmed,
+                        edited_at_ms: envelope.timestamp_ms,
+                    });
+                }
+            }
+            InnerGroupPayload::Delete { target_msg_id } => {
+                self.emit(ChatEvent::MessageDeleted {
+                    topic_id: Some(topic_id),
+                    sender_id,
+                    target_msg_id: hex_encode(&target_msg_id),
+                });
+            }
+        }
+    }
+
     /// Gelen Sender Key sonrası tamponda bekleyen şifreli grup mesajlarını çözüp UI'a iletir.
     fn drain_pending_group_messages(&self, state: &TopicState, sender_id: [u8; 32]) {
         let mut remaining = VecDeque::new();
@@ -1315,21 +1595,8 @@ impl LucideTransport {
                 continue;
             }
             match self.e2ee.decrypt_group(state.topic_id, envelope.sender_id, &enc) {
-                Ok(InnerGroupPayload::Text {
-                    body,
-                    reply_to,
-                    sender_name,
-                }) => {
-                    self.emit(ChatEvent::TopicMessageReceived {
-                        topic_id: hex_encode(&state.topic_id),
-                        msg_id: hex_encode(&envelope.msg_id),
-                        sender_id: hex_encode(&envelope.sender_id),
-                        sender_name: sanitize_display_name(sender_name),
-                        body,
-                        reply_to: reply_to.map(|reply| hex_encode(&reply)),
-                        timestamp_ms: envelope.timestamp_ms,
-                        ttl_sec: envelope.ttl_sec,
-                    });
+                Ok(payload) => {
+                    self.emit_group_payload(state, &envelope, payload);
                 }
                 Err(GroupDecryptError::MissingSenderKey) => {
                     remaining.push_back((envelope, enc));
@@ -1397,21 +1664,8 @@ impl LucideTransport {
                         Ok(Payload::GroupEncrypted(enc)) if !state.is_channel => {
                             match self.e2ee.decrypt_group(state.topic_id, envelope.sender_id, &enc)
                             {
-                                Ok(InnerGroupPayload::Text {
-                                    body,
-                                    reply_to,
-                                    sender_name,
-                                }) => {
-                                    self.emit(ChatEvent::TopicMessageReceived {
-                                        topic_id: hex_encode(&state.topic_id),
-                                        msg_id: hex_encode(&envelope.msg_id),
-                                        sender_id: hex_encode(&envelope.sender_id),
-                                        sender_name: sanitize_display_name(sender_name),
-                                        body,
-                                        reply_to: reply_to.map(|reply| hex_encode(&reply)),
-                                        timestamp_ms: envelope.timestamp_ms,
-                                        ttl_sec: envelope.ttl_sec,
-                                    });
+                                Ok(payload) => {
+                                    self.emit_group_payload(&state, &envelope, payload);
                                 }
                                 Err(GroupDecryptError::MissingSenderKey) => {
                                     let req_key_id = enc.key_id;
@@ -1796,6 +2050,43 @@ impl LucideTransport {
                                 msg_id: hex_encode(&target_msg_id),
                             });
                         }
+                        Ok(InnerDmPayload::Reaction {
+                            target_msg_id,
+                            emoji,
+                            remove,
+                        }) => {
+                            if let Some(emoji) = sanitize_reaction_emoji(&emoji) {
+                                self.emit(ChatEvent::ReactionReceived {
+                                    topic_id: None,
+                                    sender_id: hex_encode(&envelope.sender_id),
+                                    target_msg_id: hex_encode(&target_msg_id),
+                                    emoji,
+                                    remove,
+                                });
+                            }
+                        }
+                        Ok(InnerDmPayload::Edit {
+                            target_msg_id,
+                            new_body,
+                        }) => {
+                            let trimmed = new_body.trim().to_string();
+                            if !trimmed.is_empty() && trimmed.len() <= MAX_PAYLOAD {
+                                self.emit(ChatEvent::MessageEdited {
+                                    topic_id: None,
+                                    sender_id: hex_encode(&envelope.sender_id),
+                                    target_msg_id: hex_encode(&target_msg_id),
+                                    new_body: trimmed,
+                                    edited_at_ms: envelope.timestamp_ms,
+                                });
+                            }
+                        }
+                        Ok(InnerDmPayload::Delete { target_msg_id }) => {
+                            self.emit(ChatEvent::MessageDeleted {
+                                topic_id: None,
+                                sender_id: hex_encode(&envelope.sender_id),
+                                target_msg_id: hex_encode(&target_msg_id),
+                            });
+                        }
                         Ok(InnerDmPayload::SenderKeyDistribution {
                             topic_id,
                             key_id,
@@ -2063,6 +2354,46 @@ impl LucideTransport {
                             msg_id: hex_encode(&target_msg_id),
                         });
                         let _ = send.finish();
+                    }
+                    Ok(InnerDmPayload::Reaction {
+                        target_msg_id,
+                        emoji,
+                        remove,
+                    }) => {
+                        if let Some(emoji) = sanitize_reaction_emoji(&emoji) {
+                            self.emit(ChatEvent::ReactionReceived {
+                                topic_id: None,
+                                sender_id: hex_encode(&envelope.sender_id),
+                                target_msg_id: hex_encode(&target_msg_id),
+                                emoji,
+                                remove,
+                            });
+                        }
+                        self.send_delivery_ack(&envelope, send).await;
+                    }
+                    Ok(InnerDmPayload::Edit {
+                        target_msg_id,
+                        new_body,
+                    }) => {
+                        let trimmed = new_body.trim().to_string();
+                        if !trimmed.is_empty() && trimmed.len() <= MAX_PAYLOAD {
+                            self.emit(ChatEvent::MessageEdited {
+                                topic_id: None,
+                                sender_id: hex_encode(&envelope.sender_id),
+                                target_msg_id: hex_encode(&target_msg_id),
+                                new_body: trimmed,
+                                edited_at_ms: envelope.timestamp_ms,
+                            });
+                        }
+                        self.send_delivery_ack(&envelope, send).await;
+                    }
+                    Ok(InnerDmPayload::Delete { target_msg_id }) => {
+                        self.emit(ChatEvent::MessageDeleted {
+                            topic_id: None,
+                            sender_id: hex_encode(&envelope.sender_id),
+                            target_msg_id: hex_encode(&target_msg_id),
+                        });
+                        self.send_delivery_ack(&envelope, send).await;
                     }
                     Ok(InnerDmPayload::Attachment {
                         blob_hash,
@@ -2444,6 +2775,14 @@ fn sanitize_file_name(raw: &str) -> String {
     } else {
         cleaned.to_string()
     }
+}
+
+fn sanitize_reaction_emoji(raw: &str) -> Option<String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() || trimmed.len() > 32 {
+        return None;
+    }
+    Some(trimmed.to_string())
 }
 
 fn sanitize_display_name(raw: Option<String>) -> Option<String> {
@@ -3444,5 +3783,125 @@ mod tests {
         alice.shutdown().await;
         bob.shutdown().await;
         service.shutdown().await;
+    }
+
+    /// Faz 7.1: 1-1 PQ-Hibrit DM üzerinden şifreli emoji tepkisi, düzenleme ve herkesten silme testi.
+    #[tokio::test]
+    async fn dm_reaction_edit_and_delete_roundtrip() {
+        let mnemonic_a = generate_mnemonic();
+        let mat_a = derive_identity_material(&mnemonic_a).expect("mat a");
+        let signer_a = SecretKey::from_bytes(&mat_a.signing_seed);
+        let lookup_a = MemoryLookup::new();
+        let ep_a = Endpoint::builder(presets::Minimal)
+            .secret_key(signer_a.clone())
+            .address_lookup(lookup_a.clone())
+            .bind_addr("127.0.0.1:0")
+            .expect("bind addr")
+            .bind()
+            .await
+            .expect("ep a");
+
+        let mnemonic_b = generate_mnemonic();
+        let mat_b = derive_identity_material(&mnemonic_b).expect("mat b");
+        let signer_b = SecretKey::from_bytes(&mat_b.signing_seed);
+        let lookup_b = MemoryLookup::new();
+        let ep_b = Endpoint::builder(presets::Minimal)
+            .secret_key(signer_b.clone())
+            .address_lookup(lookup_b.clone())
+            .bind_addr("127.0.0.1:0")
+            .expect("bind addr")
+            .bind()
+            .await
+            .expect("ep b");
+
+        lookup_a.set_endpoint_info(ep_b.addr());
+        lookup_b.set_endpoint_info(ep_a.addr());
+
+        let alice = LucideTransport::from_endpoint(
+            ep_a,
+            signer_a,
+            Arc::new(E2eeManager::new(None, &mat_a).expect("e2ee a")),
+            None,
+            TransportMode::DirectP2p,
+        );
+        let bob = LucideTransport::from_endpoint(
+            ep_b,
+            signer_b,
+            Arc::new(E2eeManager::new(None, &mat_b).expect("e2ee b")),
+            None,
+            TransportMode::DirectP2p,
+        );
+
+        let alice_events = Arc::new(StdMutex::new(Vec::new()));
+        let bob_events = Arc::new(StdMutex::new(Vec::new()));
+        alice.set_listener(Box::new(RecordingListener(alice_events.clone())));
+        bob.set_listener(Box::new(RecordingListener(bob_events.clone())));
+
+        let bob_id = bob.endpoint_id().to_string();
+        let alice_id = alice.endpoint_id().to_string();
+
+        let msg_id = alice
+            .send_text(&bob_id, "ilk mesaj".to_string(), None, 0)
+            .await
+            .expect("send initial dm");
+
+        bob.send_reaction(&alice_id, false, &msg_id, "🔥".to_string(), false)
+            .await
+            .expect("send reaction");
+
+        alice
+            .edit_message(&bob_id, false, &msg_id, "duzenlenmis mesaj".to_string())
+            .await
+            .expect("edit message");
+
+        alice
+            .delete_message_for_everyone(&bob_id, false, &msg_id)
+            .await
+            .expect("delete message");
+
+        let got_reaction = alice_events.lock().expect("alice events").iter().any(|ev| {
+            matches!(
+                ev,
+                ChatEvent::ReactionReceived {
+                    topic_id: None,
+                    sender_id,
+                    target_msg_id,
+                    emoji,
+                    remove: false,
+                } if sender_id == &bob_id && target_msg_id == &msg_id && emoji == "🔥"
+            )
+        });
+        assert!(got_reaction, "alice must receive encrypted reaction");
+
+        let bob_guard = bob_events.lock().expect("bob events");
+        let got_edit = bob_guard.iter().any(|ev| {
+            matches!(
+                ev,
+                ChatEvent::MessageEdited {
+                    topic_id: None,
+                    sender_id,
+                    target_msg_id,
+                    new_body,
+                    ..
+                } if sender_id == &alice_id && target_msg_id == &msg_id && new_body == "duzenlenmis mesaj"
+            )
+        });
+        assert!(got_edit, "bob must receive encrypted edit");
+
+        let got_delete = bob_guard.iter().any(|ev| {
+            matches!(
+                ev,
+                ChatEvent::MessageDeleted {
+                    topic_id: None,
+                    sender_id,
+                    target_msg_id,
+                } if sender_id == &alice_id && target_msg_id == &msg_id
+            )
+        });
+        assert!(got_delete, "bob must receive encrypted delete");
+        drop(bob_guard);
+
+        alice.shutdown().await;
+        bob.shutdown().await;
     }
 }
