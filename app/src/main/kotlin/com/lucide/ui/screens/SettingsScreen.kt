@@ -75,6 +75,15 @@ fun SettingsScreen(
     onToggleSecureScreen: (Boolean) -> Unit,
     displayName: String = "",
     onSaveDisplayName: (String) -> Unit = {},
+    serviceNodes: List<String> = emptyList(),
+    registeredUsername: String? = null,
+    usernameBusy: Boolean = false,
+    usernameMessage: String? = null,
+    mailboxSyncMessage: String? = null,
+    onAddServiceNode: (String) -> Unit = {},
+    onRemoveServiceNode: (String) -> Unit = {},
+    onRegisterUsername: (String) -> Unit = {},
+    onSyncMailbox: () -> Unit = {},
 ) {
     BackHandler(onBack = onBack)
     val context = LocalContext.current
@@ -82,6 +91,8 @@ fun SettingsScreen(
     var accountQrVisible by remember { mutableStateOf(false) }
     var nameInput by remember(displayName) { mutableStateOf(displayName) }
     var nameSaved by remember { mutableStateOf(false) }
+    var uniqueNameInput by remember(registeredUsername) { mutableStateOf(registeredUsername.orEmpty()) }
+    var nodeInput by remember { mutableStateOf("") }
     val ready = core as? CoreStatus.Ready
 
     LaunchedEffect(nameSaved) {
@@ -372,6 +383,182 @@ fun SettingsScreen(
                                     text = if (nameSaved) "Kaydedildi" else "Kaydet",
                                     color = LucidePalette.Accent,
                                     fontSize = 13.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                )
+                            }
+                        }
+                    }
+                }
+
+                Spacer(Modifier.height(14.dp))
+
+                // Faz 6.2: Topluluk Servis Dugumleri (lucide-node) + Benzersiz @kullaniciadi + Posta Kutusu
+                Surface(
+                    modifier = Modifier.fillMaxWidth(),
+                    color = LucidePalette.Surface,
+                    shape = RoundedCornerShape(18.dp),
+                    border = BorderStroke(1.dp, LucidePalette.Outline),
+                ) {
+                    Column(modifier = Modifier.padding(18.dp)) {
+                        Text(
+                            text = "TOPLULUK SERVİS AĞI (LUCIDE-NODE)",
+                            color = LucidePalette.TextSecondary,
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            letterSpacing = 1.2.sp,
+                        )
+                        Spacer(Modifier.height(6.dp))
+                        Text(
+                            text = "Benzersiz @kullanıcıadı (PoW + Ed25519) ve çevrimdışı şifreli posta kutusu için topluluk düğümleri.",
+                            color = LucidePalette.TextSecondary,
+                            fontSize = 12.sp,
+                            lineHeight = 17.sp,
+                        )
+                        if (registeredUsername != null) {
+                            Spacer(Modifier.height(8.dp))
+                            Text(
+                                text = "Tescilli adın: @$registeredUsername · 1 yıl yenilenebilir",
+                                color = LucidePalette.Accent,
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.SemiBold,
+                            )
+                        }
+                        Spacer(Modifier.height(10.dp))
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            OutlinedTextField(
+                                value = uniqueNameInput,
+                                onValueChange = { if (it.length <= 25) uniqueNameInput = it },
+                                modifier = Modifier.weight(1f),
+                                singleLine = true,
+                                placeholder = {
+                                    Text(
+                                        text = "@benzersiz_ad",
+                                        color = LucidePalette.TextSecondary,
+                                        fontSize = 13.sp,
+                                    )
+                                },
+                                shape = RoundedCornerShape(12.dp),
+                                colors = OutlinedTextFieldDefaults.colors(
+                                    focusedTextColor = LucidePalette.TextPrimary,
+                                    unfocusedTextColor = LucidePalette.TextPrimary,
+                                    cursorColor = LucidePalette.Accent,
+                                    focusedBorderColor = LucidePalette.Accent,
+                                    unfocusedBorderColor = LucidePalette.Outline,
+                                    focusedContainerColor = LucidePalette.Background,
+                                    unfocusedContainerColor = LucidePalette.Background,
+                                ),
+                            )
+                            Spacer(Modifier.width(8.dp))
+                            TextButton(
+                                onClick = { onRegisterUsername(uniqueNameInput) },
+                                enabled = !usernameBusy,
+                            ) {
+                                Text(
+                                    text = if (usernameBusy) "…" else "Tescil Et",
+                                    color = LucidePalette.Accent,
+                                    fontSize = 13.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                )
+                            }
+                        }
+                        if (usernameMessage != null) {
+                            Spacer(Modifier.height(6.dp))
+                            Text(
+                                text = usernameMessage,
+                                color = LucidePalette.TextSecondary,
+                                fontSize = 11.sp,
+                            )
+                        }
+
+                        Spacer(Modifier.height(14.dp))
+                        Text(
+                            text = "SERVİS DÜĞÜMLERİ (${serviceNodes.size})",
+                            color = LucidePalette.TextSecondary,
+                            fontSize = 10.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            letterSpacing = 1.sp,
+                        )
+                        Spacer(Modifier.height(6.dp))
+                        serviceNodes.forEach { nodeId ->
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(vertical = 3.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Text(
+                                    text = "${nodeId.take(12)}…${nodeId.takeLast(8)}",
+                                    color = LucidePalette.TextPrimary,
+                                    fontSize = 12.sp,
+                                    fontFamily = FontFamily.Monospace,
+                                    modifier = Modifier.weight(1f),
+                                )
+                                TextButton(onClick = { onRemoveServiceNode(nodeId) }) {
+                                    Text("Kaldır", color = LucidePalette.Error, fontSize = 11.sp)
+                                }
+                            }
+                        }
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            OutlinedTextField(
+                                value = nodeInput,
+                                onValueChange = { nodeInput = it },
+                                modifier = Modifier.weight(1f),
+                                singleLine = true,
+                                placeholder = {
+                                    Text(
+                                        text = "64 hex lucide-node ID",
+                                        color = LucidePalette.TextSecondary,
+                                        fontSize = 12.sp,
+                                    )
+                                },
+                                shape = RoundedCornerShape(12.dp),
+                                colors = OutlinedTextFieldDefaults.colors(
+                                    focusedTextColor = LucidePalette.TextPrimary,
+                                    unfocusedTextColor = LucidePalette.TextPrimary,
+                                    cursorColor = LucidePalette.Accent,
+                                    focusedBorderColor = LucidePalette.Accent,
+                                    unfocusedBorderColor = LucidePalette.Outline,
+                                    focusedContainerColor = LucidePalette.Background,
+                                    unfocusedContainerColor = LucidePalette.Background,
+                                ),
+                            )
+                            Spacer(Modifier.width(8.dp))
+                            TextButton(
+                                onClick = {
+                                    onAddServiceNode(nodeInput)
+                                    nodeInput = ""
+                                },
+                            ) {
+                                Text(
+                                    text = "Ekle",
+                                    color = LucidePalette.Accent,
+                                    fontSize = 13.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                )
+                            }
+                        }
+                        Spacer(Modifier.height(8.dp))
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Text(
+                                text = mailboxSyncMessage ?: "Çevrimdışı mesajlar otomatik çekilir.",
+                                color = LucidePalette.TextSecondary,
+                                fontSize = 11.sp,
+                                modifier = Modifier.weight(1f),
+                            )
+                            TextButton(onClick = onSyncMailbox) {
+                                Text(
+                                    text = "Posta Kutusunu Çek",
+                                    color = LucidePalette.Accent,
+                                    fontSize = 12.sp,
                                     fontWeight = FontWeight.SemiBold,
                                 )
                             }

@@ -99,6 +99,15 @@ class MainActivity : ComponentActivity() {
                         onToggleSecureScreen = viewModel::setSecureScreenEnabled,
                         displayName = state.displayName,
                         onSaveDisplayName = viewModel::updateDisplayName,
+                        serviceNodes = state.serviceNodes,
+                        registeredUsername = state.registeredUsername,
+                        usernameBusy = state.usernameBusy,
+                        usernameMessage = state.usernameMessage,
+                        mailboxSyncMessage = state.mailboxSyncMessage,
+                        onAddServiceNode = viewModel::addServiceNode,
+                        onRemoveServiceNode = viewModel::removeServiceNode,
+                        onRegisterUsername = viewModel::registerUniqueUsername,
+                        onSyncMailbox = viewModel::syncMailboxNow,
                     )
                     state.activeChatId != null -> {
                         val chat = state.chats.firstOrNull { it.id == state.activeChatId }

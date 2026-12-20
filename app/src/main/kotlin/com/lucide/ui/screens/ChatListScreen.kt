@@ -586,7 +586,7 @@ private fun CreateChatDialog(
                             "Davet kodu"
                         } else {
                             when (kind) {
-                                ChatKind.CONTACT -> "Kişinin Account ID'si"
+                                ChatKind.CONTACT -> "Account ID veya @kullanıcıadı"
                                 ChatKind.GROUP -> "Grup adı"
                                 ChatKind.CHANNEL -> "Kanal adı"
                                 ChatKind.SAVED -> ""
@@ -643,7 +643,7 @@ private fun CreateChatDialog(
                                 "lucide-topic://…"
                             } else {
                                 when (kind) {
-                                    ChatKind.CONTACT -> "64 karakter hex Account ID"
+                                    ChatKind.CONTACT -> "64 hex Account ID veya @kullanıcıadı"
                                     ChatKind.GROUP -> "Örn. Aile"
                                     ChatKind.CHANNEL -> "Örn. Lucide Duyuru"
                                     ChatKind.SAVED -> ""
@@ -666,7 +666,7 @@ private fun CreateChatDialog(
                     Spacer(Modifier.height(8.dp))
                     when (peerLookup) {
                         PeerLookupState.Idle -> Text(
-                            text = "Kişinin 64 karakterlik Lucide Account ID'si.",
+                            text = "64 karakter Account ID veya tescilli @kullanıcıadı.",
                             color = LucidePalette.TextSecondary,
                             fontSize = 11.sp,
                         )

@@ -99,6 +99,11 @@ data class AppUiState(
     val peerLookup: PeerLookupState = PeerLookupState.Idle,
     val safetyNumber: SafetyNumberState = SafetyNumberState.Idle,
     val groupE2ee: GroupE2eeState = GroupE2eeState.Idle,
+    val serviceNodes: List<String> = emptyList(),
+    val registeredUsername: String? = null,
+    val usernameBusy: Boolean = false,
+    val usernameMessage: String? = null,
+    val mailboxSyncMessage: String? = null,
 )
 
 /** Aktif klasor + arama sorgusuna gore sohbetleri suzer. */
@@ -158,6 +163,15 @@ class AppViewModel(private val application: Application) : ViewModel() {
             transportMode = settingsPrefs.getString(KEY_TRANSPORT_MODE, null)
                 ?.let { runCatching { TransportMode.valueOf(it) }.getOrNull() }
                 ?: TransportMode.DIRECT_P2P,
+            serviceNodes = settingsPrefs.getString(KEY_SERVICE_NODES, "")
+                .orEmpty()
+                .split(',')
+                .map { it.trim().lowercase() }
+                .filter { ACCOUNT_ID_REGEX.matches(it) }
+                .distinct(),
+            registeredUsername = settingsPrefs.getString(KEY_REGISTERED_USERNAME, null)
+                ?.trim()
+                ?.takeIf { it.isNotEmpty() },
         ),
     )
     val uiState: StateFlow<AppUiState> = _uiState.asStateFlow()
@@ -301,6 +315,15 @@ class AppViewModel(private val application: Application) : ViewModel() {
             }
             // Faz 5.1: kayitli Grup/Kanal topic'lerine yeniden katil.
             rejoinTopics(loaded.chats)
+            // Faz 6.2: kayitli topluluk servis dugumlerini uygula ve cevrimdisi posta kutusunu cek.
+            val configuredNodes = _uiState.value.serviceNodes
+            if (configuredNodes.isNotEmpty()) {
+                scope.launch(Dispatchers.IO) {
+                    val active = synchronized(nodeLock) { node } ?: return@launch
+                    runCatching { active.setServiceNodes(configuredNodes) }
+                    runCatching { active.syncMailbox() }
+                }
+            }
         } else {
             _uiState.update { state ->
                 val firstBoot = !state.initialized
@@ -480,6 +503,9 @@ class AppViewModel(private val application: Application) : ViewModel() {
             val status = withContext(Dispatchers.IO) {
                 val active = synchronized(nodeLock) { node } ?: return@withContext null
                 runCatching { active.onNetworkChanged() }
+                if (_uiState.value.serviceNodes.isNotEmpty()) {
+                    runCatching { active.syncMailbox() }
+                }
                 runCatching { active.p2pStatus() }.getOrNull()
             }
             if (status != null) {
@@ -695,10 +721,48 @@ class AppViewModel(private val application: Application) : ViewModel() {
         }
     }
 
-    /** Kisi ekleme ekraninda 64 hex Account ID girildiginde karsi cihazin gorunen adini canli sorgular. */
+    /** Kisi ekleme ekraninda 64 hex Account ID veya `@kullaniciadi` girildiginde canli sorgular. */
     fun lookupPeerProfile(rawAccountId: String) {
-        val normalized = rawAccountId.trim().lowercase()
+        val trimmed = rawAccountId.trim()
         val ownId = (_uiState.value.core as? CoreStatus.Ready)?.accountId
+        if (trimmed.startsWith("@")) {
+            val handle = trimmed.removePrefix("@").lowercase()
+            if (handle.length !in 3..24 || _uiState.value.serviceNodes.isEmpty()) {
+                peerLookupJob?.cancel()
+                if (_uiState.value.peerLookup != PeerLookupState.Idle) {
+                    _uiState.update { it.copy(peerLookup = PeerLookupState.Idle) }
+                }
+                return
+            }
+            peerLookupJob?.cancel()
+            _uiState.update { it.copy(peerLookup = PeerLookupState.Loading("@$handle")) }
+            peerLookupJob = scope.launch {
+                val outcome = withContext(Dispatchers.IO) {
+                    runCatching {
+                        val active = synchronized(nodeLock) { node }
+                            ?: throw IllegalStateException("Core hazır değil")
+                        active.resolveUsername(handle)
+                    }
+                }
+                outcome.onSuccess { record ->
+                    if (record != null && !record.ownerId.equals(ownId, ignoreCase = true)) {
+                        _uiState.update { state ->
+                            val updatedNames = state.peerNames + (record.ownerId to record.name)
+                            state.copy(
+                                peerNames = updatedNames,
+                                peerLookup = PeerLookupState.Found(record.ownerId, "@${record.name}"),
+                            )
+                        }
+                    } else {
+                        _uiState.update { it.copy(peerLookup = PeerLookupState.Offline("@$handle")) }
+                    }
+                }.onFailure {
+                    _uiState.update { it.copy(peerLookup = PeerLookupState.Offline("@$handle")) }
+                }
+            }
+            return
+        }
+        val normalized = trimmed.lowercase()
         if (!ACCOUNT_ID_REGEX.matches(normalized) || normalized.equals(ownId, ignoreCase = true)) {
             peerLookupJob?.cancel()
             if (_uiState.value.peerLookup != PeerLookupState.Idle) {
@@ -755,7 +819,32 @@ class AppViewModel(private val application: Application) : ViewModel() {
 
     fun createChat(kind: ChatKind, rawInput: String) {
         val current = _uiState.value
-        val input = rawInput.trim()
+        val trimmed = rawInput.trim()
+        if (kind == ChatKind.CONTACT && trimmed.startsWith("@")) {
+            val found = current.peerLookup as? PeerLookupState.Found
+            if (found != null && found.displayName?.equals(trimmed, ignoreCase = true) == true) {
+                createChat(ChatKind.CONTACT, found.accountId)
+                return
+            }
+            if (current.serviceNodes.isEmpty()) {
+                _uiState.update { it.copy(createError = "@kullanıcıadı aramak için Ayarlar'dan bir Servis Düğümü ekleyin.") }
+                return
+            }
+            scope.launch {
+                val record = withContext(Dispatchers.IO) {
+                    val active = synchronized(nodeLock) { node } ?: return@withContext null
+                    runCatching { active.resolveUsername(trimmed) }.getOrNull()
+                }
+                if (record == null) {
+                    _uiState.update { it.copy(createError = "$trimmed bulunamadı veya doğrulanamadı.") }
+                } else {
+                    _uiState.update { it.copy(peerNames = it.peerNames + (record.ownerId to record.name)) }
+                    createChat(ChatKind.CONTACT, record.ownerId)
+                }
+            }
+            return
+        }
+        val input = trimmed
         val validationError = validateNewChat(kind, input, current)
         if (validationError != null) {
             _uiState.update { it.copy(createError = validationError) }
@@ -1175,6 +1264,109 @@ class AppViewModel(private val application: Application) : ViewModel() {
         }
     }
 
+    /** Faz 6.2: Topluluk `lucide-node` servis dugumu ekler ve Rust katmanina aktarir. */
+    fun addServiceNode(rawNodeId: String) {
+        val normalized = rawNodeId.trim().lowercase()
+        if (!ACCOUNT_ID_REGEX.matches(normalized)) {
+            _uiState.update { it.copy(mailboxSyncMessage = "Geçersiz Servis Düğümü ID'si (64 hex olmalı).") }
+            return
+        }
+        val updated = (_uiState.value.serviceNodes + normalized).distinct()
+        settingsPrefs.edit().putString(KEY_SERVICE_NODES, updated.joinToString(",")).apply()
+        _uiState.update { it.copy(serviceNodes = updated, mailboxSyncMessage = "Servis düğümü eklendi.") }
+        scope.launch(Dispatchers.IO) {
+            val active = synchronized(nodeLock) { node } ?: return@launch
+            runCatching { active.setServiceNodes(updated) }
+            runCatching { active.syncMailbox() }
+        }
+    }
+
+    /** Faz 6.2: Kayitli bir servis dugumunu listeden kaldirir. */
+    fun removeServiceNode(nodeId: String) {
+        val updated = _uiState.value.serviceNodes.filterNot { it.equals(nodeId, ignoreCase = true) }
+        settingsPrefs.edit().putString(KEY_SERVICE_NODES, updated.joinToString(",")).apply()
+        _uiState.update { it.copy(serviceNodes = updated, mailboxSyncMessage = null) }
+        scope.launch(Dispatchers.IO) {
+            val active = synchronized(nodeLock) { node } ?: return@launch
+            runCatching { active.setServiceNodes(updated) }
+        }
+    }
+
+    /** Faz 6.2: Benzersiz `@kullaniciadi` kaydini BLAKE3 PoW + Ed25519 ile servis dugumlerine tescil eder. */
+    fun registerUniqueUsername(rawName: String) {
+        val cleaned = rawName.trim().removePrefix("@").lowercase()
+        if (cleaned.length !in 3..24) {
+            _uiState.update { it.copy(usernameMessage = "Kullanıcı adı 3–24 karakter olmalıdır.") }
+            return
+        }
+        if (_uiState.value.serviceNodes.isEmpty()) {
+            _uiState.update { it.copy(usernameMessage = "Önce aşağıdan en az bir lucide-node Servis Düğümü ekleyin.") }
+            return
+        }
+        _uiState.update { it.copy(usernameBusy = true, usernameMessage = "PoW hesaplanıp tescil ediliyor…") }
+        scope.launch {
+            val outcome = withContext(Dispatchers.IO) {
+                runCatching {
+                    val active = synchronized(nodeLock) { node }
+                        ?: throw IllegalStateException("Core hazır değil")
+                    active.registerUsername(cleaned)
+                }
+            }
+            outcome.onSuccess { record ->
+                settingsPrefs.edit().putString(KEY_REGISTERED_USERNAME, record.name).apply()
+                updateDisplayName(record.name)
+                _uiState.update {
+                    it.copy(
+                        registeredUsername = record.name,
+                        usernameBusy = false,
+                        usernameMessage = "@${record.name} tescil edildi (PoW + Ed25519 · 1 yıl).",
+                    )
+                }
+            }.onFailure { err ->
+                _uiState.update {
+                    it.copy(
+                        usernameBusy = false,
+                        usernameMessage = err.message ?: "Kullanıcı adı tescil edilemedi.",
+                    )
+                }
+            }
+        }
+    }
+
+    /** Faz 6.2: Cevrimdisi sifreli posta kutusundaki bekleyen mesajlari manuel ceker. */
+    fun syncMailboxNow() {
+        if (_uiState.value.serviceNodes.isEmpty()) {
+            _uiState.update { it.copy(mailboxSyncMessage = "Önce en az bir lucide-node Servis Düğümü ekleyin.") }
+            return
+        }
+        _uiState.update { it.copy(mailboxSyncMessage = "Posta kutusu kontrol ediliyor…") }
+        scope.launch {
+            val outcome = withContext(Dispatchers.IO) {
+                runCatching {
+                    val active = synchronized(nodeLock) { node }
+                        ?: throw IllegalStateException("Core hazır değil")
+                    active.syncMailbox()
+                }
+            }
+            outcome.onSuccess { count ->
+                val n = count.toInt()
+                _uiState.update {
+                    it.copy(
+                        mailboxSyncMessage = if (n > 0) {
+                            "$n çevrimdışı şifreli mesaj alındı."
+                        } else {
+                            "Bekleyen çevrimdışı mesaj yok."
+                        },
+                    )
+                }
+            }.onFailure { err ->
+                _uiState.update {
+                    it.copy(mailboxSyncMessage = err.message ?: "Posta kutusu senkronu başarısız.")
+                }
+            }
+        }
+    }
+
     fun clearSendError() {
         if (_uiState.value.sendError != null) {
             _uiState.update { it.copy(sendError = null) }
@@ -1566,6 +1758,8 @@ class AppViewModel(private val application: Application) : ViewModel() {
         private const val SETTINGS_PREFS = "lucide_prefs"
         private const val KEY_SECURE_SCREEN = "secure_screen_enabled"
         private const val KEY_TRANSPORT_MODE = "transport_mode"
+        private const val KEY_SERVICE_NODES = "service_nodes"
+        private const val KEY_REGISTERED_USERNAME = "registered_username"
         private val ACCOUNT_ID_REGEX = Regex("^[0-9a-fA-F]{64}$")
     }
 }
