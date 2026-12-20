@@ -31,8 +31,13 @@ concurrency:
 
 jobs:
   build-apk:
-    name: Build APK (arm64-v8a)
+    name: Build APK (arm64-v8a) & Node (x86_64)
     runs-on: ubuntu-latest
+    outputs:
+      release: ${{ steps.apk.outputs.release }}
+      tag: ${{ steps.apk.outputs.tag }}
+      title: ${{ steps.apk.outputs.title }}
+      apk_path: ${{ steps.apk.outputs.path }}
     steps:
       - name: Checkout
         uses: actions/checkout@v7
@@ -48,7 +53,7 @@ jobs:
       - name: Set up Rust
         uses: dtolnay/rust-toolchain@stable
         with:
-          targets: aarch64-linux-android,x86_64-unknown-linux-gnu,aarch64-unknown-linux-gnu
+          targets: aarch64-linux-android
 
       - name: Rust cache
         uses: Swatinem/rust-cache@v2
@@ -87,26 +92,15 @@ jobs:
           cargo ndk -t arm64-v8a -o ../app/src/main/jniLibs build --release
           test -f ../app/src/main/jniLibs/arm64-v8a/liblucide_core.so
 
-      - name: Install Linux ARM64 cross-compiler
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends gcc-aarch64-linux-gnu
-
-      - name: Build lucide-node binaries (Linux x86_64 & aarch64)
+      - name: Build lucide-node binary (Linux x86_64)
         working-directory: rust-core
-        env:
-          CC_aarch64_unknown_linux_gnu: aarch64-linux-gnu-gcc
-          CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_LINKER: aarch64-linux-gnu-gcc
         run: |
-          cargo build --locked --release --bin lucide-node --target x86_64-unknown-linux-gnu
-          cargo build --locked --release --bin lucide-node --target aarch64-unknown-linux-gnu
+          cargo build --locked --release --bin lucide-node
           mkdir -p ../dist
-          cp target/x86_64-unknown-linux-gnu/release/lucide-node ../dist/lucide-node-linux-x86_64
-          cp target/aarch64-unknown-linux-gnu/release/lucide-node ../dist/lucide-node-linux-aarch64
+          cp target/release/lucide-node ../dist/lucide-node-linux-x86_64
           strip ../dist/lucide-node-linux-x86_64
-          aarch64-linux-gnu-strip ../dist/lucide-node-linux-aarch64
-          chmod +x ../dist/lucide-node-linux-x86_64 ../dist/lucide-node-linux-aarch64
-          ls -lh ../dist/lucide-node-linux-*
+          chmod +x ../dist/lucide-node-linux-x86_64
+          ls -lh ../dist/lucide-node-linux-x86_64
 
       - name: Generate UniFFI Kotlin bindings
         working-directory: rust-core
@@ -205,25 +199,78 @@ jobs:
           echo "path=$APK_PATH" >> "$GITHUB_OUTPUT"
           ls -lh "$APK_PATH"
 
-      - name: Upload release artifacts
+      - name: Upload APK and x86_64 node artifacts
         uses: actions/upload-artifact@v7
         with:
-          name: lucide-release-${{ github.run_number }}
+          name: lucide-apk-and-x64-${{ github.run_number }}
           path: |
             dist/*.apk
-            dist/lucide-node-linux-*
+            dist/lucide-node-linux-x86_64
           if-no-files-found: error
 
+  build-node-arm64:
+    name: Build Node (Linux ARM64)
+    runs-on: ubuntu-24.04-arm
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+
+      - name: Set up Rust
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Rust cache
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: |
+            rust-core -> target
+          cache-on-failure: true
+
+      - name: Build lucide-node binary (Linux aarch64)
+        working-directory: rust-core
+        run: |
+          cargo build --locked --release --bin lucide-node
+          mkdir -p ../dist
+          cp target/release/lucide-node ../dist/lucide-node-linux-aarch64
+          strip ../dist/lucide-node-linux-aarch64
+          chmod +x ../dist/lucide-node-linux-aarch64
+          ls -lh ../dist/lucide-node-linux-aarch64
+
+      - name: Upload ARM64 node artifact
+        uses: actions/upload-artifact@v7
+        with:
+          name: lucide-node-arm64-${{ github.run_number }}
+          path: dist/lucide-node-linux-aarch64
+          if-no-files-found: error
+
+  publish-release:
+    name: Publish GitHub Release
+    needs: [build-apk, build-node-arm64]
+    if: needs.build-apk.outputs.release == 'true'
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+
+      - name: Download release artifacts
+        uses: actions/download-artifact@v7
+        with:
+          path: dist
+          merge-multiple: true
+
       - name: Publish GitHub Release
-        if: steps.apk.outputs.release == 'true'
         env:
           GH_TOKEN: ${{ github.token }}
-          TAG: ${{ steps.apk.outputs.tag }}
-          TITLE: ${{ steps.apk.outputs.title }}
-          APK_PATH: ${{ steps.apk.outputs.path }}
+          TAG: ${{ needs.build-apk.outputs.tag }}
+          TITLE: ${{ needs.build-apk.outputs.title }}
+          APK_PATH: ${{ needs.build-apk.outputs.apk_path }}
           NODE_X64: dist/lucide-node-linux-x86_64
           NODE_ARM64: dist/lucide-node-linux-aarch64
         run: |
+          chmod +x "$NODE_X64" "$NODE_ARM64"
+          ls -lh "$APK_PATH" "$NODE_X64" "$NODE_ARM64"
+
           NOTES_FILE="$RUNNER_TEMP/release-notes.md"
 
           PREV_TAG="$(gh release list --limit 20 --json tagName -q '.[].tagName' 2>/dev/null | grep -vxF "$TAG" | head -n 1 || true)"
