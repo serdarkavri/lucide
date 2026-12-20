@@ -47,6 +47,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.activity.compose.BackHandler
 import com.lucide.data.LocalChatStore
+import com.lucide.ui.components.QrCodeDialog
 import com.lucide.ui.theme.LucideIcons
 import com.lucide.ui.theme.LucidePalette
 import com.lucide.viewmodel.CoreStatus
@@ -78,6 +79,7 @@ fun SettingsScreen(
     BackHandler(onBack = onBack)
     val context = LocalContext.current
     var copied by remember { mutableStateOf(false) }
+    var accountQrVisible by remember { mutableStateOf(false) }
     var nameInput by remember(displayName) { mutableStateOf(displayName) }
     var nameSaved by remember { mutableStateOf(false) }
     val ready = core as? CoreStatus.Ready
@@ -192,36 +194,80 @@ fun SettingsScreen(
                                     lineHeight = 21.sp,
                                 )
                                 Spacer(Modifier.height(12.dp))
-                                Surface(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .clip(RoundedCornerShape(12.dp))
-                                        .clickable {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                ) {
+                                    Surface(
+                                        modifier = Modifier
+                                            .weight(1f)
+                                            .clip(RoundedCornerShape(12.dp))
+                                            .clickable {
+                                                copyToClipboard(context, "Lucide Account ID", core.accountId)
+                                                copied = true
+                                            },
+                                        color = if (copied) LucidePalette.Accent else LucidePalette.SurfaceVariant,
+                                        shape = RoundedCornerShape(12.dp),
+                                    ) {
+                                        Row(
+                                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 12.dp),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.Center,
+                                        ) {
+                                            Icon(
+                                                imageVector = if (copied) LucideIcons.Check else LucideIcons.Copy,
+                                                contentDescription = null,
+                                                tint = if (copied) LucidePalette.OnAccent else LucidePalette.TextPrimary,
+                                                modifier = Modifier.size(18.dp),
+                                            )
+                                            Spacer(Modifier.width(8.dp))
+                                            Text(
+                                                text = if (copied) "Kopyalandı" else "Kopyala",
+                                                color = if (copied) LucidePalette.OnAccent else LucidePalette.TextPrimary,
+                                                fontSize = 13.sp,
+                                                fontWeight = FontWeight.SemiBold,
+                                            )
+                                        }
+                                    }
+                                    Surface(
+                                        modifier = Modifier
+                                            .clip(RoundedCornerShape(12.dp))
+                                            .clickable { accountQrVisible = true },
+                                        color = LucidePalette.SurfaceVariant,
+                                        shape = RoundedCornerShape(12.dp),
+                                        border = BorderStroke(1.dp, LucidePalette.Outline),
+                                    ) {
+                                        Row(
+                                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                        ) {
+                                            Icon(
+                                                imageVector = LucideIcons.QrCode,
+                                                contentDescription = "Account ID QR Kodu",
+                                                tint = LucidePalette.Accent,
+                                                modifier = Modifier.size(18.dp),
+                                            )
+                                            Spacer(Modifier.width(6.dp))
+                                            Text(
+                                                text = "QR",
+                                                color = LucidePalette.TextPrimary,
+                                                fontSize = 13.sp,
+                                                fontWeight = FontWeight.SemiBold,
+                                            )
+                                        }
+                                    }
+                                }
+                                if (accountQrVisible) {
+                                    QrCodeDialog(
+                                        title = "Account ID QR Kodu",
+                                        subtitle = "Karşı cihazdaki Lucide'den (+ → Kişi → QR Tara) okutarak seni doğrudan ekleyebilir.",
+                                        payload = core.accountId,
+                                        onCopy = {
                                             copyToClipboard(context, "Lucide Account ID", core.accountId)
                                             copied = true
                                         },
-                                    color = if (copied) LucidePalette.Accent else LucidePalette.SurfaceVariant,
-                                    shape = RoundedCornerShape(12.dp),
-                                ) {
-                                    Row(
-                                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
-                                        verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.Center,
-                                    ) {
-                                        Icon(
-                                            imageVector = if (copied) LucideIcons.Check else LucideIcons.Copy,
-                                            contentDescription = null,
-                                            tint = if (copied) LucidePalette.OnAccent else LucidePalette.TextPrimary,
-                                            modifier = Modifier.size(18.dp),
-                                        )
-                                        Spacer(Modifier.width(8.dp))
-                                        Text(
-                                            text = if (copied) "Kopyalandı" else "Account ID'yi kopyala",
-                                            color = if (copied) LucidePalette.OnAccent else LucidePalette.TextPrimary,
-                                            fontSize = 13.sp,
-                                            fontWeight = FontWeight.SemiBold,
-                                        )
-                                    }
+                                        onDismiss = { accountQrVisible = false },
+                                    )
                                 }
                             }
                             is CoreStatus.Error -> {

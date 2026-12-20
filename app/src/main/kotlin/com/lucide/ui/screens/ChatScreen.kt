@@ -66,6 +66,7 @@ import com.lucide.data.ChatKind
 import com.lucide.data.LocalChatStore
 import com.lucide.data.LocalMessage
 import com.lucide.data.MessageStatus
+import com.lucide.ui.components.QrCodeDialog
 import com.lucide.ui.theme.LucideIcons
 import com.lucide.ui.theme.LucidePalette
 import com.lucide.viewmodel.SafetyNumberState
@@ -126,6 +127,7 @@ fun ChatScreen(
     var replyTarget by remember(chat.id) { mutableStateOf<LocalMessage?>(null) }
     var actionTarget by remember(chat.id) { mutableStateOf<LocalMessage?>(null) }
     var ttlMenuOpen by remember(chat.id) { mutableStateOf(false) }
+    var inviteQrVisible by remember(chat.id) { mutableStateOf(false) }
 
     // Suresi dolan mesajlari sohbet acikken de otomatik temizle (ViewModel yalniz degisince yazar).
     LaunchedEffect(chat.id) {
@@ -189,8 +191,16 @@ fun ChatScreen(
                         )
                     }
                 }
-                // Faz 5.1: Grup/Kanal davet kodunu panoya kopyala.
+                // Faz 5.1 + 5.2a: Grup/Kanal davet kodunu QR goster veya panoya kopyala.
                 if ((chat.kind == ChatKind.GROUP || chat.kind == ChatKind.CHANNEL) && chat.inviteCode != null) {
+                    IconButton(onClick = { inviteQrVisible = true }) {
+                        Icon(
+                            imageVector = LucideIcons.QrCode,
+                            contentDescription = "Davet QR Kodu",
+                            tint = LucidePalette.Accent,
+                            modifier = Modifier.size(19.dp),
+                        )
+                    }
                     IconButton(
                         onClick = {
                             copyToClipboard(context, "Lucide davet kodu", chat.inviteCode!!)
@@ -551,6 +561,19 @@ fun ChatScreen(
                 }
             }
         }
+    }
+
+    if (inviteQrVisible && chat.inviteCode != null) {
+        QrCodeDialog(
+            title = if (chat.kind == ChatKind.CHANNEL) "Kanal Davet QR Kodu" else "Grup Davet QR Kodu",
+            subtitle = "${chat.title} için Lucide davet kodu (+ → Davet → QR Tara).",
+            payload = chat.inviteCode,
+            onCopy = {
+                copyToClipboard(context, "Lucide davet kodu", chat.inviteCode)
+                Toast.makeText(context, "Davet kodu kopyalandı", Toast.LENGTH_SHORT).show()
+            },
+            onDismiss = { inviteQrVisible = false },
+        )
     }
 
     if (safetyNumberState !is SafetyNumberState.Idle) {

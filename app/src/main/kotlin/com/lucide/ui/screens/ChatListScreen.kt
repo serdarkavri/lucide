@@ -52,6 +52,7 @@ import androidx.compose.ui.unit.sp
 import com.lucide.data.Chat
 import com.lucide.data.ChatFolder
 import com.lucide.data.ChatKind
+import com.lucide.ui.components.QrScannerDialog
 import com.lucide.ui.theme.LucideIcons
 import com.lucide.ui.theme.LucidePalette
 import com.lucide.viewmodel.AppUiState
@@ -501,6 +502,7 @@ private fun CreateChatDialog(
     var kind by remember { mutableStateOf(ChatKind.CONTACT) }
     var inviteMode by remember { mutableStateOf(false) }
     var input by remember { mutableStateOf("") }
+    var qrScannerOpen by remember { mutableStateOf(false) }
     val options = listOf(
         ChatKind.CONTACT to "Kişi",
         ChatKind.GROUP to "Grup",
@@ -574,21 +576,56 @@ private fun CreateChatDialog(
                     }
                 }
                 Spacer(Modifier.height(16.dp))
-                Text(
-                    text = if (inviteMode) {
-                        "Davet kodu"
-                    } else {
-                        when (kind) {
-                            ChatKind.CONTACT -> "Kişinin Account ID'si"
-                            ChatKind.GROUP -> "Grup adı"
-                            ChatKind.CHANNEL -> "Kanal adı"
-                            ChatKind.SAVED -> ""
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(
+                        text = if (inviteMode) {
+                            "Davet kodu"
+                        } else {
+                            when (kind) {
+                                ChatKind.CONTACT -> "Kişinin Account ID'si"
+                                ChatKind.GROUP -> "Grup adı"
+                                ChatKind.CHANNEL -> "Kanal adı"
+                                ChatKind.SAVED -> ""
+                            }
+                        },
+                        color = LucidePalette.TextSecondary,
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.Medium,
+                    )
+                    if (inviteMode || kind == ChatKind.CONTACT) {
+                        Surface(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(50))
+                                .clickable { qrScannerOpen = true },
+                            color = LucidePalette.Accent.copy(alpha = 0.14f),
+                            shape = RoundedCornerShape(50),
+                            border = BorderStroke(1.dp, LucidePalette.Accent.copy(alpha = 0.5f)),
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Icon(
+                                    imageVector = LucideIcons.QrCode,
+                                    contentDescription = "QR Tara",
+                                    tint = LucidePalette.Accent,
+                                    modifier = Modifier.size(13.dp),
+                                )
+                                Spacer(Modifier.width(5.dp))
+                                Text(
+                                    text = "QR Tara",
+                                    color = LucidePalette.Accent,
+                                    fontSize = 11.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                )
+                            }
                         }
-                    },
-                    color = LucidePalette.TextSecondary,
-                    fontSize = 12.sp,
-                    fontWeight = FontWeight.Medium,
-                )
+                    }
+                }
                 Spacer(Modifier.height(6.dp))
                 OutlinedTextField(
                     value = input,
@@ -714,6 +751,28 @@ private fun CreateChatDialog(
             }
         },
     )
+
+    if (qrScannerOpen) {
+        QrScannerDialog(
+            onScanned = { raw ->
+                qrScannerOpen = false
+                val trimmed = raw.trim()
+                onClearError()
+                if (trimmed.startsWith("lucide-topic://", ignoreCase = true)) {
+                    inviteMode = true
+                    input = trimmed
+                    onLookupPeer("")
+                } else {
+                    val cleaned = trimmed.removePrefix("lucide://").trim().lowercase()
+                    inviteMode = false
+                    kind = ChatKind.CONTACT
+                    input = cleaned
+                    onLookupPeer(cleaned)
+                }
+            },
+            onDismiss = { qrScannerOpen = false },
+        )
+    }
 }
 
 private fun folderLabel(folder: ChatFolder): String = when (folder) {

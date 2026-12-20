@@ -298,6 +298,23 @@ object LucideIcons {
             lineTo(3f, 21f)
         }
     }
+
+    val QrCode: ImageVector by lazy {
+        strokeIcon("QrCode") {
+            // Top-left finder
+            moveTo(3f, 3f); lineTo(9f, 3f); lineTo(9f, 9f); lineTo(3f, 9f); close()
+            // Top-right finder
+            moveTo(15f, 3f); lineTo(21f, 3f); lineTo(21f, 9f); lineTo(15f, 9f); close()
+            // Bottom-left finder
+            moveTo(3f, 15f); lineTo(9f, 15f); lineTo(9f, 21f); lineTo(3f, 21f); close()
+            // Bottom-right data modules
+            moveTo(15f, 15f); lineTo(15f, 17f)
+            moveTo(15f, 21f); lineTo(17f, 21f)
+            moveTo(19f, 15f); lineTo(21f, 15f); lineTo(21f, 17f)
+            moveTo(21f, 21f); lineTo(21f, 21f)
+            moveTo(12f, 7f); lineTo(12f, 12f); lineTo(7f, 12f)
+        }
+    }
 }
 
 private fun PathBuilder.circle(cx: Float, cy: Float, r: Float) {

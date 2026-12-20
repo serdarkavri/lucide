@@ -25,7 +25,7 @@
 - [x] Telegram klasörlü sohbet listesi (Tümü, Kişiler, Gruplar, Kanallar), gerçek arama, boş durum, FAB yeni kişi/grup/kanal dialog
 - [x] Kalıcı yerel sohbet deposu (`filesDir/lucide_local_state.json`) + otomatik "Kayıtlı Mesajlar"
 - [x] Compose + MVVM + `StateFlow` ViewModel katmanı (`AppViewModel`, `LucideNode.start`/`close`)
-- [ ] QR kod ile Account ID paylaşımı (Faz 5'e ertelendi)
+- [x] QR kod ile Account ID ve davet kodu paylaşımı + çevrimdışı kamera tarama (Faz 5.2a)
 ### Faz 2.2 — Sohbet Ekranı (TAMAMLANDI)
 - [x] Kalıcı mesaj modeli (`LocalMessage`: yanıt, sabitleme, tepki, TTL, `expiresAtMs`, `status: LOCAL_SAVED/QUEUED`) + `lucide_local_state.json` anında yazım
 - [x] Uygulama açılışında, sohbet açılışında ve sohbet açıkken süresi dolan mesajların otomatik temizliği
