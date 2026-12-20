@@ -42,3 +42,6 @@ Thumbs.db
 
 # Diger arac isleri
 .commandcode/
+
+# Lucide Service Node veri/anahtar klasoru
+lucide-node-data/
