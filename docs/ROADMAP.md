@@ -108,3 +108,7 @@
 - [x] `handle_conn` gerçek zamanlı eş bağlantı açılış/kapanışında `PeerStatusChanged` + sohbet açılışında `probe_peer_presence`
 - [x] `ChatScreen` üst çubukta canlı `"yazıyor…"`, yeşil noktalı `"çevrimiçi"` ve `"son görülme HH:mm"` göstergeleri
 - [x] Ayarlar → "Yazıyor ve Çevrimiçi Durumu" gizlilik anahtarı (kapatıldığında sinyal ve yoklama durdurulur)
+### Faz 7.3 — Yerel Bildirimler & Sohbet İçi Mesaj Arama (TAMAMLANDI)
+- [x] `MessageNotifier`: Sıfır FCM / Google Play Services ile yerel Android mesaj bildirimleri (`lucide_messages` kanalı, kilit ekranında içerik daima gizli, tıklayınca doğrudan ilgili sohbete atlama)
+- [x] Ayarlar → "Yerel Mesaj Bildirimleri" ve "Bildirimde Mesaj Önizlemesi" gizlilik anahtarları + Android 13+ `POST_NOTIFICATIONS` izni
+- [x] `ChatScreen`: Üst çubuktan açılan sohbet içi mesaj/dosya arama çubuğu, eşleşme sayacı (`1/N`), yukarı/aşağı atlama ve vurgulu balon kenarlığı

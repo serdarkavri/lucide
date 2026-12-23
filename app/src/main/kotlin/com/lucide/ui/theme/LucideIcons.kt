@@ -181,6 +181,14 @@ object LucideIcons {
         }
     }
 
+    val ChevronUp: ImageVector by lazy {
+        strokeIcon("ChevronUp") {
+            moveTo(18f, 15f)
+            lineTo(12f, 9f)
+            lineTo(6f, 15f)
+        }
+    }
+
     val Send: ImageVector by lazy {
         strokeIcon("Send") {
             moveTo(22f, 2f)

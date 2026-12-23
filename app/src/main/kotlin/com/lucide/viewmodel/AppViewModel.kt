@@ -4,6 +4,7 @@ import android.app.Application
 import android.content.Context
 import androidx.lifecycle.ViewModel
 import com.lucide.bridge.HardwareKeyStore
+import com.lucide.bridge.MessageNotifier
 import com.lucide.bridge.P2PForegroundService
 import com.lucide.data.Chat
 import com.lucide.data.ChatFolder
@@ -99,6 +100,8 @@ data class AppUiState(
     val presenceEnabled: Boolean = true,
     val uiStyle: LucideUiStyle = LucideUiStyle.LIQUID_GLASS,
     val expressiveAccent: LucideExpressiveAccent = LucideExpressiveAccent.EMERALD,
+    val notificationsEnabled: Boolean = true,
+    val notificationPreviewEnabled: Boolean = false,
     val onlinePeers: Set<String> = emptySet(),
     val lastSeenPeers: Map<String, Long> = emptyMap(),
     val typingPeers: Set<String> = emptySet(),
@@ -167,6 +170,10 @@ class AppViewModel(private val application: Application) : ViewModel() {
     private var outboundTypingStopJob: Job? = null
     private var outboundTypingPeer: String? = null
     private var lastTypingSentMs: Long = 0L
+    @Volatile
+    private var appInForeground: Boolean = true
+    @Volatile
+    private var pendingNotificationChatId: String? = null
 
     private val settingsPrefs =
         application.getSharedPreferences(SETTINGS_PREFS, Context.MODE_PRIVATE)
@@ -181,6 +188,8 @@ class AppViewModel(private val application: Application) : ViewModel() {
             expressiveAccent = settingsPrefs.getString(KEY_EXPRESSIVE_ACCENT, null)
                 ?.let { runCatching { LucideExpressiveAccent.valueOf(it) }.getOrNull() }
                 ?: LucideExpressiveAccent.EMERALD,
+            notificationsEnabled = settingsPrefs.getBoolean(KEY_NOTIFICATIONS_ENABLED, true),
+            notificationPreviewEnabled = settingsPrefs.getBoolean(KEY_NOTIFICATION_PREVIEW, false),
             transportMode = settingsPrefs.getString(KEY_TRANSPORT_MODE, null)
                 ?.let { runCatching { TransportMode.valueOf(it) }.getOrNull() }
                 ?: TransportMode.DIRECT_P2P,
@@ -404,8 +413,11 @@ class AppViewModel(private val application: Application) : ViewModel() {
                 }
                 persistCurrent()
                 // Kullanici bu sohbeti su an goruntuluyorsa aninda ReadReceipt gonder.
-                if (_uiState.value.activeChatId == chat.id) {
+                if (_uiState.value.activeChatId == chat.id && appInForeground) {
                     sendReadReceiptAsync(event.senderId, event.msgId)
+                } else {
+                    val notifTitle = refreshed.firstOrNull { it.id == chat.id }?.title ?: chat.title
+                    maybeNotifyIncoming(chat.id, notifTitle, event.text)
                 }
                 // Es canli mesaj gonderdigine gore cevrimici; bekleyen kuyrugu hemen dene.
                 retryQueuedForChat(chat.id)
@@ -464,8 +476,17 @@ class AppViewModel(private val application: Application) : ViewModel() {
                     )
                 }
                 persistCurrent()
-                if (_uiState.value.activeChatId == chat.id) {
+                if (_uiState.value.activeChatId == chat.id && appInForeground) {
                     sendReadReceiptAsync(event.senderId, event.msgId)
+                } else {
+                    val notifTitle = refreshed.firstOrNull { it.id == chat.id }?.title ?: chat.title
+                    val preview = when {
+                        event.durationMs > 0u -> "Sesli mesaj"
+                        event.mime.startsWith("image/") -> "Fotoğraf"
+                        event.caption.isNotBlank() -> event.caption
+                        else -> "Dosya: ${event.fileName}"
+                    }
+                    maybeNotifyIncoming(chat.id, notifTitle, preview)
                 }
                 retryQueuedForChat(chat.id)
             }
@@ -501,6 +522,15 @@ class AppViewModel(private val application: Application) : ViewModel() {
                     it.copy(messages = messages, chats = refreshed, peerNames = updatedPeerNames)
                 }
                 persistCurrent()
+                if (!event.senderId.equals(currentSenderId(), ignoreCase = true)) {
+                    val senderLabel = LocalChatStore.resolvePeerLabel(
+                        accountId = event.senderId,
+                        peerNames = updatedPeerNames,
+                        ownAccountId = currentSenderId(),
+                        ownDisplayName = current.displayName.ifBlank { null },
+                    )
+                    maybeNotifyIncoming(chat.id, chat.title, "$senderLabel: ${event.body}")
+                }
             }
             is ChatEvent.AckReceived -> {
                 if (!event.delivered) return
@@ -697,6 +727,60 @@ class AppViewModel(private val application: Application) : ViewModel() {
         if (_uiState.value.expressiveAccent == accent) return
         settingsPrefs.edit().putString(KEY_EXPRESSIVE_ACCENT, accent.name).apply()
         _uiState.update { it.copy(expressiveAccent = accent) }
+    }
+
+    /** Faz 7.3: Yerel P2P mesaj bildirimlerini açar/kapatır. */
+    fun setNotificationsEnabled(enabled: Boolean) {
+        if (_uiState.value.notificationsEnabled == enabled) return
+        settingsPrefs.edit().putBoolean(KEY_NOTIFICATIONS_ENABLED, enabled).apply()
+        _uiState.update { it.copy(notificationsEnabled = enabled) }
+    }
+
+    /** Faz 7.3: Bildirimlerde düz metin mesaj önizlemesini açar/kapatır (kilit ekranı her zaman gizli). */
+    fun setNotificationPreviewEnabled(enabled: Boolean) {
+        if (_uiState.value.notificationPreviewEnabled == enabled) return
+        settingsPrefs.edit().putBoolean(KEY_NOTIFICATION_PREVIEW, enabled).apply()
+        _uiState.update { it.copy(notificationPreviewEnabled = enabled) }
+    }
+
+    fun setAppInForeground(foreground: Boolean) {
+        appInForeground = foreground
+        if (foreground) {
+            _uiState.value.activeChatId?.let { activeId ->
+                MessageNotifier.cancelForChat(application, activeId)
+                sendReadReceiptsForChat(activeId)
+            }
+            pendingNotificationChatId?.let { target ->
+                if (_uiState.value.initialized) {
+                    pendingNotificationChatId = null
+                    openChatFromNotification(target)
+                }
+            }
+        }
+    }
+
+    fun openChatFromNotification(chatId: String) {
+        val state = _uiState.value
+        if (!state.initialized) {
+            pendingNotificationChatId = chatId
+            return
+        }
+        if (state.chats.none { it.id == chatId }) return
+        _uiState.update { it.copy(settingsVisible = false, onboardingVisible = false) }
+        openChat(chatId)
+    }
+
+    private fun maybeNotifyIncoming(chatId: String, title: String, preview: String) {
+        val state = _uiState.value
+        if (!state.notificationsEnabled) return
+        if (appInForeground && state.activeChatId == chatId) return
+        MessageNotifier.showIncomingMessage(
+            context = application,
+            chatId = chatId,
+            title = title,
+            preview = preview,
+            showPreview = state.notificationPreviewEnabled,
+        )
     }
 
     private fun handleRemoteTyping(senderId: String, active: Boolean) {
@@ -1276,6 +1360,7 @@ class AppViewModel(private val application: Application) : ViewModel() {
 
     fun openChat(chatId: String) {
         if (_uiState.value.chats.none { it.id == chatId }) return
+        MessageNotifier.cancelForChat(application, chatId)
         purgeExpiredMessages()
         _uiState.update { it.copy(activeChatId = chatId, sendError = null) }
         sendReadReceiptsForChat(chatId)
@@ -2099,6 +2184,8 @@ class AppViewModel(private val application: Application) : ViewModel() {
         private const val KEY_PRESENCE_ENABLED = "presence_enabled"
         private const val KEY_UI_STYLE = "ui_style"
         private const val KEY_EXPRESSIVE_ACCENT = "expressive_accent"
+        private const val KEY_NOTIFICATIONS_ENABLED = "notifications_enabled"
+        private const val KEY_NOTIFICATION_PREVIEW = "notification_preview_enabled"
         private const val KEY_TRANSPORT_MODE = "transport_mode"
         private const val KEY_SERVICE_NODES = "service_nodes"
         private const val KEY_REGISTERED_USERNAME = "registered_username"

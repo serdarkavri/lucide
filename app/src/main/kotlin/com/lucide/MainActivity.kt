@@ -1,12 +1,20 @@
 package com.lucide
 
+import android.Manifest
+import android.content.Intent
+import android.content.pm.PackageManager
 import android.graphics.Color
+import android.os.Build
 import android.os.Bundle
 import android.view.WindowManager
 import androidx.activity.ComponentActivity
 import androidx.activity.SystemBarStyle
+import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.core.content.ContextCompat
+import com.lucide.bridge.MessageNotifier
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -37,6 +45,26 @@ import com.lucide.viewmodel.AppViewModel
 import com.lucide.viewmodel.CoreStatus
 
 class MainActivity : ComponentActivity() {
+    private var viewModelRef: AppViewModel? = null
+
+    override fun onStart() {
+        super.onStart()
+        viewModelRef?.setAppInForeground(true)
+    }
+
+    override fun onStop() {
+        viewModelRef?.setAppInForeground(false)
+        super.onStop()
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        intent.getStringExtra(MessageNotifier.EXTRA_OPEN_CHAT_ID)?.let { chatId ->
+            viewModelRef?.openChatFromNotification(chatId)
+        }
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         // Varsayilan olarak ekran goruntusu / ekran kaydi engelli; Ayarlar'dan kapatilabilir.
@@ -54,6 +82,10 @@ class MainActivity : ComponentActivity() {
                 }
             },
         )[AppViewModel::class.java]
+        viewModelRef = viewModel
+        intent?.getStringExtra(MessageNotifier.EXTRA_OPEN_CHAT_ID)?.let { chatId ->
+            viewModel.openChatFromNotification(chatId)
+        }
 
         setContent {
             val state by viewModel.uiState.collectAsState()
@@ -61,6 +93,28 @@ class MainActivity : ComponentActivity() {
                 uiStyle = state.uiStyle,
                 expressiveAccent = state.expressiveAccent,
             ) {
+                val notifPermissionLauncher = rememberLauncherForActivityResult(
+                    contract = ActivityResultContracts.RequestPermission(),
+                ) { _ -> }
+                LaunchedEffect(state.initialized, state.onboardingVisible, state.notificationsEnabled) {
+                    if (state.initialized && !state.onboardingVisible && state.notificationsEnabled &&
+                        Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU
+                    ) {
+                        val granted = ContextCompat.checkSelfPermission(
+                            this@MainActivity,
+                            Manifest.permission.POST_NOTIFICATIONS,
+                        ) == PackageManager.PERMISSION_GRANTED
+                        if (!granted) {
+                            notifPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+                        }
+                    }
+                    if (state.initialized) {
+                        intent?.getStringExtra(MessageNotifier.EXTRA_OPEN_CHAT_ID)?.let { chatId ->
+                            intent.removeExtra(MessageNotifier.EXTRA_OPEN_CHAT_ID)
+                            viewModel.openChatFromNotification(chatId)
+                        }
+                    }
+                }
                 LaunchedEffect(state.secureScreenEnabled) {
                     if (state.secureScreenEnabled) {
                         window.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
@@ -106,6 +160,10 @@ class MainActivity : ComponentActivity() {
                         expressiveAccent = state.expressiveAccent,
                         onSelectUiStyle = viewModel::setUiStyle,
                         onSelectExpressiveAccent = viewModel::setExpressiveAccent,
+                        notificationsEnabled = state.notificationsEnabled,
+                        notificationPreviewEnabled = state.notificationPreviewEnabled,
+                        onToggleNotifications = viewModel::setNotificationsEnabled,
+                        onToggleNotificationPreview = viewModel::setNotificationPreviewEnabled,
                         displayName = state.displayName,
                         onSaveDisplayName = viewModel::updateDisplayName,
                         serviceNodes = state.serviceNodes,

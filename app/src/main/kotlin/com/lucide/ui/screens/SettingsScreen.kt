@@ -86,6 +86,10 @@ fun SettingsScreen(
     expressiveAccent: LucideExpressiveAccent = LucideExpressiveAccent.EMERALD,
     onSelectUiStyle: (LucideUiStyle) -> Unit = {},
     onSelectExpressiveAccent: (LucideExpressiveAccent) -> Unit = {},
+    notificationsEnabled: Boolean = true,
+    notificationPreviewEnabled: Boolean = false,
+    onToggleNotifications: (Boolean) -> Unit = {},
+    onToggleNotificationPreview: (Boolean) -> Unit = {},
     displayName: String = "",
     onSaveDisplayName: (String) -> Unit = {},
     serviceNodes: List<String> = emptyList(),
@@ -763,6 +767,64 @@ fun SettingsScreen(
                             checked = presenceEnabled,
                             onCheckedChange = onTogglePresence,
                         )
+                    }
+                }
+
+                Spacer(Modifier.height(14.dp))
+
+                Surface(
+                    modifier = Modifier.fillMaxWidth(),
+                    color = LucidePalette.Surface,
+                    shape = RoundedCornerShape(18.dp),
+                    border = BorderStroke(1.dp, LucidePalette.Outline),
+                ) {
+                    Column(modifier = Modifier.padding(16.dp)) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = "Yerel Mesaj Bildirimleri",
+                                    color = LucidePalette.TextPrimary,
+                                    fontSize = 15.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                )
+                                Spacer(Modifier.height(2.dp))
+                                Text(
+                                    text = "Sıfır FCM ve Google servisi olmadan arka planda gelen şifreli P2P mesajlarını bildirir.",
+                                    color = LucidePalette.TextSecondary,
+                                    fontSize = 12.sp,
+                                    lineHeight = 17.sp,
+                                )
+                            }
+                            Spacer(Modifier.width(8.dp))
+                            Switch(
+                                checked = notificationsEnabled,
+                                onCheckedChange = onToggleNotifications,
+                            )
+                        }
+                        Spacer(Modifier.height(12.dp))
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = "Bildirimde Mesaj Önizlemesi",
+                                    color = if (notificationsEnabled) LucidePalette.TextPrimary else LucidePalette.TextSecondary,
+                                    fontSize = 14.sp,
+                                    fontWeight = FontWeight.Medium,
+                                )
+                                Spacer(Modifier.height(2.dp))
+                                Text(
+                                    text = "Kapalıyken yalnızca 'Yeni şifreli mesaj' görünür; kilit ekranında içerik daima gizlidir.",
+                                    color = LucidePalette.TextSecondary,
+                                    fontSize = 12.sp,
+                                    lineHeight = 17.sp,
+                                )
+                            }
+                            Spacer(Modifier.width(8.dp))
+                            Switch(
+                                checked = notificationPreviewEnabled,
+                                onCheckedChange = onToggleNotificationPreview,
+                                enabled = notificationsEnabled,
+                            )
+                        }
                     }
                 }
 

@@ -163,6 +163,9 @@ fun ChatScreen(
     var replyTarget by remember(chat.id) { mutableStateOf<LocalMessage?>(null) }
     var editTarget by remember(chat.id) { mutableStateOf<LocalMessage?>(null) }
     var actionTarget by remember(chat.id) { mutableStateOf<LocalMessage?>(null) }
+    var searchOpen by remember(chat.id) { mutableStateOf(false) }
+    var searchQuery by remember(chat.id) { mutableStateOf("") }
+    var searchMatchCursor by remember(chat.id, searchQuery) { mutableStateOf(0) }
     var ttlMenuOpen by remember(chat.id) { mutableStateOf(false) }
     var inviteQrVisible by remember(chat.id) { mutableStateOf(false) }
     var voiceRecording by remember(chat.id) { mutableStateOf(false) }
@@ -215,9 +218,30 @@ fun ChatScreen(
         }
     }
 
+    val searchMatchIndices = remember(sorted, searchOpen, searchQuery) {
+        val q = searchQuery.trim()
+        if (!searchOpen || q.isEmpty()) {
+            emptyList()
+        } else {
+            sorted.mapIndexedNotNull { idx, msg ->
+                val matchesBody = msg.body.contains(q, ignoreCase = true)
+                val matchesFile = msg.attachmentName?.contains(q, ignoreCase = true) == true
+                if (matchesBody || matchesFile) idx else null
+            }.reversed()
+        }
+    }
+    val activeMatchIndex = searchMatchIndices.getOrNull(searchMatchCursor)
+    val activeMatchMessageId = activeMatchIndex?.let { sorted.getOrNull(it)?.id }
+
+    LaunchedEffect(activeMatchIndex) {
+        if (activeMatchIndex != null) {
+            listState.animateScrollToItem(activeMatchIndex)
+        }
+    }
+
     val lastMessageId = sorted.lastOrNull()?.id
     LaunchedEffect(chat.id, lastMessageId) {
-        if (sorted.isNotEmpty()) {
+        if (sorted.isNotEmpty() && !searchOpen) {
             listState.animateScrollToItem(sorted.lastIndex)
         }
     }
@@ -301,6 +325,20 @@ fun ChatScreen(
                             overflow = TextOverflow.Ellipsis,
                         )
                     }
+                }
+                // Faz 7.3: Sohbet ici mesaj arama butonu.
+                IconButton(
+                    onClick = {
+                        searchOpen = !searchOpen
+                        if (!searchOpen) searchQuery = ""
+                    },
+                ) {
+                    Icon(
+                        imageVector = LucideIcons.Search,
+                        contentDescription = "Sohbette Ara",
+                        tint = if (searchOpen) LucidePalette.Accent else LucidePalette.TextSecondary,
+                        modifier = Modifier.size(19.dp),
+                    )
                 }
                 // Faz 4.2: 1-1 kisilerde PQ-Hibrit E2EE Guvenlik Numarasi dogrulama butonu.
                 if (chat.kind == ChatKind.CONTACT && chat.accountId != null) {
@@ -460,6 +498,105 @@ fun ChatScreen(
                 }
             }
 
+            if (searchOpen) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 10.dp, vertical = 4.dp)
+                        .lucideGlassSurface(
+                            shape = RoundedCornerShape(tokens.pillRadius),
+                            tokens = tokens,
+                            elevated = true,
+                        ),
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        OutlinedTextField(
+                            value = searchQuery,
+                            onValueChange = { searchQuery = it },
+                            modifier = Modifier.weight(1f),
+                            singleLine = true,
+                            placeholder = {
+                                Text(
+                                    text = "Sohbette ara…",
+                                    color = LucidePalette.TextSecondary,
+                                    fontSize = 13.sp,
+                                )
+                            },
+                            textStyle = TextStyle(
+                                color = LucidePalette.TextPrimary,
+                                fontSize = 13.sp,
+                            ),
+                            colors = OutlinedTextFieldDefaults.colors(
+                                focusedTextColor = LucidePalette.TextPrimary,
+                                unfocusedTextColor = LucidePalette.TextPrimary,
+                                cursorColor = LucidePalette.Accent,
+                                focusedBorderColor = LucidePalette.Accent,
+                                unfocusedBorderColor = Color.Transparent,
+                                focusedContainerColor = LucidePalette.Background,
+                                unfocusedContainerColor = LucidePalette.Background,
+                            ),
+                            shape = RoundedCornerShape(10.dp),
+                        )
+                        if (searchQuery.isNotBlank()) {
+                            Spacer(Modifier.width(6.dp))
+                            Text(
+                                text = if (searchMatchIndices.isEmpty()) "0/0" else "${searchMatchCursor + 1}/${searchMatchIndices.size}",
+                                color = LucidePalette.TextSecondary,
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.Medium,
+                            )
+                            IconButton(
+                                onClick = {
+                                    if (searchMatchIndices.isNotEmpty()) {
+                                        searchMatchCursor = (searchMatchCursor + 1) % searchMatchIndices.size
+                                    }
+                                },
+                                modifier = Modifier.size(32.dp),
+                            ) {
+                                Icon(
+                                    imageVector = LucideIcons.ChevronUp,
+                                    contentDescription = "Önceki eşleşme",
+                                    tint = LucidePalette.TextPrimary,
+                                    modifier = Modifier.size(16.dp),
+                                )
+                            }
+                            IconButton(
+                                onClick = {
+                                    if (searchMatchIndices.isNotEmpty()) {
+                                        searchMatchCursor = (searchMatchCursor - 1 + searchMatchIndices.size) % searchMatchIndices.size
+                                    }
+                                },
+                                modifier = Modifier.size(32.dp),
+                            ) {
+                                Icon(
+                                    imageVector = LucideIcons.ChevronDown,
+                                    contentDescription = "Sonraki eşleşme",
+                                    tint = LucidePalette.TextPrimary,
+                                    modifier = Modifier.size(16.dp),
+                                )
+                            }
+                        }
+                        IconButton(
+                            onClick = {
+                                searchOpen = false
+                                searchQuery = ""
+                            },
+                            modifier = Modifier.size(32.dp),
+                        ) {
+                            Icon(
+                                imageVector = LucideIcons.X,
+                                contentDescription = "Aramayı kapat",
+                                tint = LucidePalette.TextSecondary,
+                                modifier = Modifier.size(16.dp),
+                            )
+                        }
+                    }
+                }
+            }
+
             if (pinned != null) {
                 Surface(
                     modifier = Modifier
@@ -532,6 +669,7 @@ fun ChatScreen(
                                 showSender = chat.kind == ChatKind.GROUP,
                                 senderLabel = senderLabels[message.senderId]
                                     ?: LocalChatStore.shortAccountId(message.senderId),
+                                highlighted = message.id == activeMatchMessageId,
                                 onTapQueued = {
                                     Toast.makeText(context, "Tekrar gönderiliyor…", Toast.LENGTH_SHORT).show()
                                     onRetryMessage(message.id)
@@ -1014,6 +1152,7 @@ private fun MessageBubble(
     ownSenderId: String,
     showSender: Boolean = false,
     senderLabel: String? = null,
+    highlighted: Boolean = false,
     onTapQueued: () -> Unit,
     onLongPress: () -> Unit,
     onToggleReaction: (String) -> Unit,
@@ -1048,8 +1187,16 @@ private fun MessageBubble(
                 color = if (outgoing) tokens.outgoingBubble else tokens.incomingBubble,
                 shape = bubbleShape,
                 border = BorderStroke(
-                    width = if (tokens.isLiquidGlass) 0.9.dp else 1.dp,
-                    color = if (outgoing) tokens.outgoingBubbleBorder else tokens.incomingBubbleBorder,
+                    width = when {
+                        highlighted -> 1.6.dp
+                        tokens.isLiquidGlass -> 0.9.dp
+                        else -> 1.dp
+                    },
+                    color = when {
+                        highlighted -> tokens.accent
+                        outgoing -> tokens.outgoingBubbleBorder
+                        else -> tokens.incomingBubbleBorder
+                    },
                 ),
             ) {
                 Column(modifier = Modifier.padding(horizontal = 11.dp, vertical = 8.dp)) {
