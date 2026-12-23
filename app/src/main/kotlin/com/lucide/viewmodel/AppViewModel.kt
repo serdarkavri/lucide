@@ -2,6 +2,7 @@ package com.lucide.viewmodel
 
 import android.app.Application
 import android.content.Context
+import android.net.Uri
 import androidx.lifecycle.ViewModel
 import com.lucide.bridge.AppLockStore
 import com.lucide.bridge.HardwareKeyStore
@@ -120,6 +121,8 @@ data class AppUiState(
     val usernameBusy: Boolean = false,
     val usernameMessage: String? = null,
     val mailboxSyncMessage: String? = null,
+    val blockedPeers: Set<String> = emptySet(),
+    val backupStatusMessage: String? = null,
 )
 
 /** Aktif klasor + arama sorgusuna gore sohbetleri suzer. */
@@ -314,6 +317,7 @@ class AppViewModel(private val application: Application) : ViewModel() {
                     messages = cleanedMessages,
                     displayName = raw.displayName,
                     peerNames = raw.peerNames,
+                    blockedPeers = raw.blockedPeers,
                 )
                 if (snapshot != raw) {
                     runCatching {
@@ -333,6 +337,7 @@ class AppViewModel(private val application: Application) : ViewModel() {
                     messages = loaded.messages,
                     displayName = loaded.displayName.orEmpty(),
                     peerNames = loaded.peerNames,
+                    blockedPeers = loaded.blockedPeers,
                     onboardingVisible = if (firstBoot) !onboardingSeen else state.onboardingVisible,
                 )
             }
@@ -378,8 +383,9 @@ class AppViewModel(private val application: Application) : ViewModel() {
     private suspend fun handleCoreEvent(event: ChatEvent) {
         when (event) {
             is ChatEvent.MessageReceived -> {
-                handleRemoteTyping(event.senderId, false)
                 val senderKey = event.senderId.lowercase()
+                if (senderKey in _uiState.value.blockedPeers) return
+                handleRemoteTyping(event.senderId, false)
                 _uiState.update { it.copy(onlinePeers = it.onlinePeers + senderKey) }
                 if (remoteMsgIds.containsKey(event.msgId)) return
                 val current = _uiState.value
@@ -432,8 +438,9 @@ class AppViewModel(private val application: Application) : ViewModel() {
                 retryQueuedForChat(chat.id)
             }
             is ChatEvent.BlobMessageReceived -> {
-                handleRemoteTyping(event.senderId, false)
                 val senderKey = event.senderId.lowercase()
+                if (senderKey in _uiState.value.blockedPeers) return
+                handleRemoteTyping(event.senderId, false)
                 _uiState.update { it.copy(onlinePeers = it.onlinePeers + senderKey) }
                 if (remoteMsgIds.containsKey(event.msgId)) return
                 val current = _uiState.value
@@ -579,6 +586,7 @@ class AppViewModel(private val application: Application) : ViewModel() {
                 )
             }
             is ChatEvent.TypingReceived -> {
+                if (event.senderId.lowercase() in _uiState.value.blockedPeers) return
                 handleRemoteTyping(event.senderId, event.active)
             }
             is ChatEvent.PeerStatusChanged -> {
@@ -849,6 +857,123 @@ class AppViewModel(private val application: Application) : ViewModel() {
         val text = source.body.trim()
         if (text.isEmpty()) return
         sendMessage(targetChatId, "↪ $text", null)
+    }
+
+    /** Faz 8.2: Kisi Account ID'sini engeller; gelen DM/medya/yaziyor sinyalleri sessizce dusurulur. */
+    fun blockPeer(accountId: String) {
+        val key = accountId.trim().lowercase()
+        if (key.isEmpty()) return
+        _uiState.update { state ->
+            state.copy(
+                blockedPeers = state.blockedPeers + key,
+                typingPeers = state.typingPeers - key,
+            )
+        }
+        persistCurrent()
+    }
+
+    /** Faz 8.2: Engellenen kisinin engelini kaldirir. */
+    fun unblockPeer(accountId: String) {
+        val key = accountId.trim().lowercase()
+        if (key.isEmpty()) return
+        _uiState.update { state ->
+            state.copy(blockedPeers = state.blockedPeers - key)
+        }
+        persistCurrent()
+    }
+
+    /** Faz 8.2: Bir sohbetteki tum yerel mesaj gecmisini temizler. */
+    fun clearChatHistory(chatId: String) {
+        val current = _uiState.value
+        val remaining = current.messages.filterNot { it.chatId == chatId }
+        val refreshed = LocalChatStore.refreshChatPreviews(current.chats, remaining).map {
+            if (it.id == chatId) it.copy(unreadCount = 0) else it
+        }
+        MessageNotifier.cancelForChat(application, chatId)
+        _uiState.update { it.copy(messages = remaining, chats = refreshed) }
+        persistCurrent()
+    }
+
+    /** Faz 8.2: Kayitli Mesajlar disindaki bir sohbeti ve yerel gecmisini siler. */
+    fun deleteChat(chatId: String) {
+        if (chatId == LocalChatStore.SAVED_CHAT_ID) return
+        val current = _uiState.value
+        val remainingMessages = current.messages.filterNot { it.chatId == chatId }
+        val remainingChats = current.chats.filterNot { it.id == chatId }
+        MessageNotifier.cancelForChat(application, chatId)
+        _uiState.update {
+            it.copy(
+                chats = remainingChats,
+                messages = remainingMessages,
+                activeChatId = if (it.activeChatId == chatId) null else it.activeChatId,
+            )
+        }
+        persistCurrent()
+    }
+
+    /** Faz 8.2: Mevcut sohbet/mesaj/engelli verisini db_key ile sifrelenmis .lucidebackup olarak disa aktarir. */
+    fun exportEncryptedBackup(uri: Uri) {
+        val current = _uiState.value
+        val snapshot = LocalState(
+            onboardingSeen = current.onboardingSeen,
+            chats = current.chats,
+            messages = current.messages,
+            displayName = current.displayName.ifBlank { null },
+            peerNames = current.peerNames,
+            blockedPeers = current.blockedPeers,
+        )
+        scope.launch(Dispatchers.IO) {
+            val msg = runCatching {
+                val encrypted = store.exportEncryptedBackup(snapshot) { plain -> encryptLocalData(plain) }
+                val out = application.contentResolver.openOutputStream(uri)
+                    ?: error("Dosya yazılamadı")
+                out.use { it.write(encrypted) }
+                "Şifreli yedek kaydedildi (${snapshot.chats.size} sohbet, ${snapshot.messages.size} mesaj)"
+            }.getOrElse { err ->
+                "Yedekleme hatası: ${err.message ?: "bilinmeyen hata"}"
+            }
+            _uiState.update { it.copy(backupStatusMessage = msg) }
+        }
+    }
+
+    /** Faz 8.2: .lucidebackup dosyasini ayni 12-kelime hesap anahtariyla cozer ve mevcut durumla birlestirir. */
+    fun importEncryptedBackup(uri: Uri) {
+        scope.launch(Dispatchers.IO) {
+            val outcome = runCatching {
+                val bytes = application.contentResolver.openInputStream(uri)?.use { it.readBytes() }
+                    ?: error("Yedek dosyası okunamadı")
+                val imported = store.importEncryptedBackup(bytes) { cipher -> decryptLocalData(cipher) }
+                    ?: error("Yedek çözülemedi — dosya bozuk veya farklı bir 12-kelime hesaba ait")
+                imported
+            }
+            val imported = outcome.getOrNull()
+            if (imported == null) {
+                val err = outcome.exceptionOrNull()?.message ?: "Yedek geri yüklenemedi"
+                _uiState.update { it.copy(backupStatusMessage = err) }
+                return@launch
+            }
+            var addedChats = 0
+            var addedMessages = 0
+            _uiState.update { current ->
+                val existingChatIds = current.chats.map { it.id }.toSet()
+                val newChats = imported.chats.filter { it.id !in existingChatIds }
+                addedChats = newChats.size
+                val mergedChats = LocalChatStore.ensureSavedMessagesChat(current.chats + newChats)
+                val existingMsgIds = current.messages.map { it.id }.toSet()
+                val newMsgs = imported.messages.filter { it.id !in existingMsgIds }
+                addedMessages = newMsgs.size
+                val mergedMsgs = (current.messages + newMsgs).sortedBy { it.timestampMs }
+                val refreshed = LocalChatStore.refreshChatPreviews(mergedChats, mergedMsgs)
+                current.copy(
+                    chats = refreshed,
+                    messages = mergedMsgs,
+                    peerNames = current.peerNames + imported.peerNames,
+                    blockedPeers = current.blockedPeers + imported.blockedPeers,
+                    backupStatusMessage = "Yedek geri yüklendi (+$addedChats sohbet, +$addedMessages mesaj)",
+                )
+            }
+            persistCurrent()
+        }
     }
 
     fun openChatFromNotification(chatId: String) {
@@ -2244,6 +2369,7 @@ class AppViewModel(private val application: Application) : ViewModel() {
             messages = current.messages,
             displayName = current.displayName.ifBlank { null },
             peerNames = current.peerNames,
+            blockedPeers = current.blockedPeers,
         )
         scope.launch(Dispatchers.IO) {
             runCatching {

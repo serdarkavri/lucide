@@ -92,6 +92,10 @@ fun ChatListScreen(
     onToggleChatPin: (String) -> Unit = {},
     onToggleChatMute: (String) -> Unit = {},
     onMarkChatRead: (String) -> Unit = {},
+    onClearChatHistory: (String) -> Unit = {},
+    onDeleteChat: (String) -> Unit = {},
+    onBlockPeer: (String) -> Unit = {},
+    onUnblockPeer: (String) -> Unit = {},
 ) {
     val filtered = remember(state.chats, state.query, state.folder) { state.visibleChats() }
     val tokens = LocalLucideTokens.current
@@ -364,6 +368,51 @@ fun ChatListScreen(
                             Text(
                                 text = "Okundu olarak işaretle",
                                 color = tokens.accent,
+                                modifier = Modifier.fillMaxWidth(),
+                            )
+                        }
+                    }
+                    TextButton(
+                        onClick = {
+                            onClearChatHistory(target.id)
+                            menuChat = null
+                        },
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Text(
+                            text = "Mesaj geçmişini temizle",
+                            color = tokens.textPrimary,
+                            modifier = Modifier.fillMaxWidth(),
+                        )
+                    }
+                    val peerId = target.accountId
+                    if (target.kind == ChatKind.CONTACT && !peerId.isNullOrBlank()) {
+                        val isBlocked = peerId.lowercase() in state.blockedPeers
+                        TextButton(
+                            onClick = {
+                                if (isBlocked) onUnblockPeer(peerId) else onBlockPeer(peerId)
+                                menuChat = null
+                            },
+                            modifier = Modifier.fillMaxWidth(),
+                        ) {
+                            Text(
+                                text = if (isBlocked) "Kişinin engelini kaldır" else "Kişiyi engelle",
+                                color = if (isBlocked) tokens.accent else tokens.error,
+                                modifier = Modifier.fillMaxWidth(),
+                            )
+                        }
+                    }
+                    if (target.kind != ChatKind.SAVED) {
+                        TextButton(
+                            onClick = {
+                                onDeleteChat(target.id)
+                                menuChat = null
+                            },
+                            modifier = Modifier.fillMaxWidth(),
+                        ) {
+                            Text(
+                                text = "Sohbeti sil",
+                                color = tokens.error,
                                 modifier = Modifier.fillMaxWidth(),
                             )
                         }

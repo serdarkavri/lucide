@@ -83,6 +83,7 @@ data class LocalState(
     val messages: List<LocalMessage> = emptyList(),
     val displayName: String? = null,
     val peerNames: Map<String, String> = emptyMap(),
+    val blockedPeers: Set<String> = emptySet(),
 )
 
 /**
@@ -283,21 +284,55 @@ class LocalChatStore(private val filesDir: File) {
                     }
                 }
             }
+            val blockedPeers = LinkedHashSet<String>()
+            root.optJSONArray(KEY_BLOCKED_PEERS)?.let { arr ->
+                for (i in 0 until arr.length()) {
+                    val id = arr.optString(i).trim().lowercase()
+                    if (id.isNotEmpty()) blockedPeers.add(id)
+                }
+            }
             LocalState(
                 onboardingSeen = root.optBoolean(KEY_ONBOARDING_SEEN, false),
                 chats = chats,
                 messages = messages,
                 displayName = displayName,
                 peerNames = peerNames,
+                blockedPeers = blockedPeers,
             )
         } catch (_: Exception) {
             LocalState()
         }
     }
 
-    @Synchronized
-    fun save(state: LocalState, encrypt: (ByteArray) -> ByteArray, accountScope: String? = null) {
-        val (stateFile, tempFile) = targetFiles(accountScope)
+    /** Faz 8.2: Tum yerel sohbet/mesaj/engelli durumunu hesap db_key'i ile sifreli yedekler. */
+    fun exportEncryptedBackup(state: LocalState, encrypt: (ByteArray) -> ByteArray): ByteArray {
+        val plain = serializeState(state).toByteArray(Charsets.UTF_8)
+        val ciphertext = try {
+            encrypt(plain)
+        } finally {
+            plain.fill(0)
+        }
+        return BACKUP_MAGIC + ciphertext
+    }
+
+    /** Faz 8.2: .lucidebackup dosyasini yalnizca ayni 12-kelime hesap anahtariyla acar. */
+    fun importEncryptedBackup(bytes: ByteArray, decrypt: (ByteArray) -> ByteArray): LocalState? {
+        if (bytes.size <= BACKUP_MAGIC.size) return null
+        for (i in BACKUP_MAGIC.indices) {
+            if (bytes[i] != BACKUP_MAGIC[i]) return null
+        }
+        val payload = bytes.copyOfRange(BACKUP_MAGIC.size, bytes.size)
+        return runCatching {
+            val plain = decrypt(payload)
+            try {
+                parseState(String(plain, Charsets.UTF_8))
+            } finally {
+                plain.fill(0)
+            }
+        }.getOrNull()
+    }
+
+    private fun serializeState(state: LocalState): String {
         val root = JSONObject().apply {
             put(KEY_ONBOARDING_SEEN, state.onboardingSeen)
             state.displayName?.takeIf { it.isNotBlank() }?.let { put(KEY_DISPLAY_NAME, it) }
@@ -307,6 +342,12 @@ class LocalChatStore(private val filesDir: File) {
                     JSONObject().apply {
                         state.peerNames.forEach { (peerId, peerName) -> put(peerId, peerName) }
                     },
+                )
+            }
+            if (state.blockedPeers.isNotEmpty()) {
+                put(
+                    KEY_BLOCKED_PEERS,
+                    JSONArray().apply { state.blockedPeers.forEach { put(it) } },
                 )
             }
             put(
@@ -374,7 +415,13 @@ class LocalChatStore(private val filesDir: File) {
                 },
             )
         }
-        val plaintext = root.toString(2).toByteArray(Charsets.UTF_8)
+        return root.toString(2)
+    }
+
+    @Synchronized
+    fun save(state: LocalState, encrypt: (ByteArray) -> ByteArray, accountScope: String? = null) {
+        val (stateFile, tempFile) = targetFiles(accountScope)
+        val plaintext = serializeState(state).toByteArray(Charsets.UTF_8)
         val encrypted = try {
             encrypt(plaintext)
         } finally {
@@ -405,6 +452,8 @@ class LocalChatStore(private val filesDir: File) {
         private const val KEY_MESSAGES = "messages"
         private const val KEY_DISPLAY_NAME = "displayName"
         private const val KEY_PEER_NAMES = "peerNames"
+        private const val KEY_BLOCKED_PEERS = "blockedPeers"
+        private val BACKUP_MAGIC = "LUCIDBK1".toByteArray(Charsets.US_ASCII)
 
         /**
          * Sunucusuz gorunen ad cozumleyici: tekilse `@ad`, baska bir Account ID

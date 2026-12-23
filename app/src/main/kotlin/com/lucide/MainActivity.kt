@@ -169,6 +169,12 @@ class MainActivity : ComponentActivity() {
                         appLockEnabled = state.appLockEnabled,
                         onEnableAppLock = viewModel::enableAppLock,
                         onDisableAppLock = viewModel::disableAppLock,
+                        blockedPeers = state.blockedPeers,
+                        peerNames = state.peerNames,
+                        onUnblockPeer = viewModel::unblockPeer,
+                        backupStatusMessage = state.backupStatusMessage,
+                        onExportBackup = viewModel::exportEncryptedBackup,
+                        onImportBackup = viewModel::importEncryptedBackup,
                         displayName = state.displayName,
                         onSaveDisplayName = viewModel::updateDisplayName,
                         serviceNodes = state.serviceNodes,
@@ -259,6 +265,10 @@ class MainActivity : ComponentActivity() {
                         onToggleChatPin = viewModel::toggleChatPin,
                         onToggleChatMute = viewModel::toggleChatMute,
                         onMarkChatRead = viewModel::markChatRead,
+                        onClearChatHistory = viewModel::clearChatHistory,
+                        onDeleteChat = viewModel::deleteChat,
+                        onBlockPeer = viewModel::blockPeer,
+                        onUnblockPeer = viewModel::unblockPeer,
                     )
                 }
             }

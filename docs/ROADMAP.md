@@ -121,3 +121,7 @@
 - [x] Okunmamış mesaj rozeti (`unreadCount`), sohbeti başa sabitleme (`pinned`) ve sohbet bazlı bildirim susturma (`muted`) + uzun basma sohbet menüsü
 - [x] Mesaj iletme (`İlet`): sohbet içi uzun basma menüsünden seçili metni başka sohbete tek dokunuşla iletme
 - [x] Sıfır Play Services cihaz içi 6 haneli gizlilik PIN kilidi (`AppLockStore` PBKDF2-HMAC-SHA256 + `AppLockScreen` Liquid Glass/Expressive+ tuş takımı)
+### Faz 8.2 — Şifreli Yedekleme (.lucidebackup), Kişi Engelleme & Sohbet Temizleme (TAMAMLANDI)
+- [x] `LocalChatStore.exportEncryptedBackup` / `importEncryptedBackup`: 12-kelime kimlikten türetilen Rust ChaCha20-Poly1305 `db_key` ile şifreli `.lucidebackup` dışa/içe aktarma (sıfır bulut, Android SAF)
+- [x] Cihaz içi engelleme listesi (`blockedPeers`): engellenen `Account ID` kaynaklı DM/medya/yazıyor sinyallerini sessizce düşürme + Ayarlar'dan engel kaldırma
+- [x] Sohbet uzun basma menüsüne **Mesaj geçmişini temizle**, **Sohbeti sil** ve **Kişiyi engelle / Engeli kaldır** aksiyonları

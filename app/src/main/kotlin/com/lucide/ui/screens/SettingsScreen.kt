@@ -48,7 +48,10 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import android.net.Uri
 import androidx.activity.compose.BackHandler
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import com.lucide.data.LocalChatStore
 import com.lucide.ui.components.QrCodeDialog
 import com.lucide.ui.theme.LocalLucideTokens
@@ -94,6 +97,12 @@ fun SettingsScreen(
     appLockEnabled: Boolean = false,
     onEnableAppLock: (String) -> Unit = {},
     onDisableAppLock: () -> Unit = {},
+    blockedPeers: Set<String> = emptySet(),
+    peerNames: Map<String, String> = emptyMap(),
+    onUnblockPeer: (String) -> Unit = {},
+    backupStatusMessage: String? = null,
+    onExportBackup: (Uri) -> Unit = {},
+    onImportBackup: (Uri) -> Unit = {},
     displayName: String = "",
     onSaveDisplayName: (String) -> Unit = {},
     serviceNodes: List<String> = emptyList(),
@@ -117,6 +126,12 @@ fun SettingsScreen(
     var pinDialogVisible by remember { mutableStateOf(false) }
     var pinInput by remember { mutableStateOf("") }
     var pinError by remember { mutableStateOf<String?>(null) }
+    val exportBackupLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.CreateDocument("application/octet-stream"),
+    ) { uri -> if (uri != null) onExportBackup(uri) }
+    val importBackupLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument(),
+    ) { uri -> if (uri != null) onImportBackup(uri) }
     val ready = core as? CoreStatus.Ready
 
     LaunchedEffect(nameSaved) {
@@ -846,6 +861,119 @@ fun SettingsScreen(
                             }
                         },
                     )
+                }
+
+                Spacer(Modifier.height(14.dp))
+
+                Surface(
+                    modifier = Modifier.fillMaxWidth(),
+                    color = tokens.surface,
+                    shape = RoundedCornerShape(tokens.cardRadius),
+                    border = BorderStroke(1.dp, tokens.outline),
+                ) {
+                    Column(modifier = Modifier.padding(18.dp)) {
+                        Text(
+                            text = "ŞİFRELİ YEDEKLEME (.lucidebackup)",
+                            color = tokens.textSecondary,
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            letterSpacing = 1.2.sp,
+                        )
+                        Spacer(Modifier.height(6.dp))
+                        Text(
+                            text = "Sohbetler ve mesajlar 12 kelimelik kimliğinizden türetilen ChaCha20-Poly1305 anahtarıyla şifrelenir; bulut veya sunucu kullanılmaz.",
+                            color = tokens.textSecondary,
+                            fontSize = 12.sp,
+                            lineHeight = 17.sp,
+                        )
+                        Spacer(Modifier.height(12.dp))
+                        Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                            Box(
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .clip(RoundedCornerShape(12.dp))
+                                    .background(tokens.accentContainer)
+                                    .clickable { exportBackupLauncher.launch("lucide-backup.lucidebackup") }
+                                    .padding(vertical = 10.dp),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                Text(
+                                    text = "Dışa Aktar",
+                                    color = tokens.accent,
+                                    fontSize = 13.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                )
+                            }
+                            Box(
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .clip(RoundedCornerShape(12.dp))
+                                    .background(tokens.surfaceVariant)
+                                    .clickable { importBackupLauncher.launch(arrayOf("*/*")) }
+                                    .padding(vertical = 10.dp),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                Text(
+                                    text = "Geri Yükle",
+                                    color = tokens.textPrimary,
+                                    fontSize = 13.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                )
+                            }
+                        }
+                        if (!backupStatusMessage.isNullOrBlank()) {
+                            Spacer(Modifier.height(8.dp))
+                            Text(
+                                text = backupStatusMessage,
+                                color = tokens.accent,
+                                fontSize = 12.sp,
+                            )
+                        }
+                    }
+                }
+
+                if (blockedPeers.isNotEmpty()) {
+                    Spacer(Modifier.height(14.dp))
+                    Surface(
+                        modifier = Modifier.fillMaxWidth(),
+                        color = tokens.surface,
+                        shape = RoundedCornerShape(tokens.cardRadius),
+                        border = BorderStroke(1.dp, tokens.outline),
+                    ) {
+                        Column(modifier = Modifier.padding(18.dp)) {
+                            Text(
+                                text = "ENGELLENEN KİŞİLER (${blockedPeers.size})",
+                                color = tokens.textSecondary,
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                letterSpacing = 1.2.sp,
+                            )
+                            Spacer(Modifier.height(10.dp))
+                            blockedPeers.sorted().forEach { peerId ->
+                                val label = peerNames[peerId]?.takeIf { it.isNotBlank() }
+                                    ?: "${peerId.take(10)}…${peerId.takeLast(6)}"
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(vertical = 4.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                ) {
+                                    Text(
+                                        text = label,
+                                        color = tokens.textPrimary,
+                                        fontSize = 13.sp,
+                                        fontFamily = FontFamily.Monospace,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                        modifier = Modifier.weight(1f),
+                                    )
+                                    TextButton(onClick = { onUnblockPeer(peerId) }) {
+                                        Text("Kaldır", color = tokens.accent, fontSize = 12.sp)
+                                    }
+                                }
+                            }
+                        }
+                    }
                 }
 
                 Spacer(Modifier.height(14.dp))
