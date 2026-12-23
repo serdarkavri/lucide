@@ -2,7 +2,9 @@ package com.lucide.ui.screens
 
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -48,8 +50,13 @@ import androidx.compose.ui.unit.sp
 import androidx.activity.compose.BackHandler
 import com.lucide.data.LocalChatStore
 import com.lucide.ui.components.QrCodeDialog
+import com.lucide.ui.theme.LocalLucideTokens
+import com.lucide.ui.theme.LucideExpressiveAccent
 import com.lucide.ui.theme.LucideIcons
 import com.lucide.ui.theme.LucidePalette
+import com.lucide.ui.theme.LucideUiStyle
+import com.lucide.ui.theme.lucideAmbientBackdrop
+import com.lucide.ui.theme.lucideGlassSurface
 import com.lucide.viewmodel.CoreStatus
 import kotlinx.coroutines.delay
 import uniffi.lucide_core.TransportMode
@@ -75,6 +82,10 @@ fun SettingsScreen(
     onToggleSecureScreen: (Boolean) -> Unit,
     presenceEnabled: Boolean = true,
     onTogglePresence: (Boolean) -> Unit = {},
+    uiStyle: LucideUiStyle = LucideUiStyle.LIQUID_GLASS,
+    expressiveAccent: LucideExpressiveAccent = LucideExpressiveAccent.EMERALD,
+    onSelectUiStyle: (LucideUiStyle) -> Unit = {},
+    onSelectExpressiveAccent: (LucideExpressiveAccent) -> Unit = {},
     displayName: String = "",
     onSaveDisplayName: (String) -> Unit = {},
     serviceNodes: List<String> = emptyList(),
@@ -111,7 +122,12 @@ fun SettingsScreen(
         }
     }
 
-    Surface(modifier = Modifier.fillMaxSize(), color = LucidePalette.Background) {
+    val tokens = LocalLucideTokens.current
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .lucideAmbientBackdrop(tokens),
+    ) {
         Column(
             modifier = Modifier
                 .fillMaxSize()
@@ -145,11 +161,20 @@ fun SettingsScreen(
                     .verticalScroll(rememberScrollState())
                     .padding(horizontal = 16.dp, vertical = 8.dp),
             ) {
+                AppearanceStyleCard(
+                    selectedStyle = uiStyle,
+                    selectedAccent = expressiveAccent,
+                    onSelectStyle = onSelectUiStyle,
+                    onSelectAccent = onSelectExpressiveAccent,
+                )
+
+                Spacer(Modifier.height(14.dp))
+
                 Surface(
                     modifier = Modifier.fillMaxWidth(),
-                    color = LucidePalette.Surface,
-                    shape = RoundedCornerShape(18.dp),
-                    border = BorderStroke(1.dp, LucidePalette.Outline),
+                    color = tokens.surface,
+                    shape = RoundedCornerShape(tokens.cardRadius),
+                    border = BorderStroke(1.dp, tokens.outline),
                 ) {
                     Column(modifier = Modifier.padding(18.dp)) {
                         Row(verticalAlignment = Alignment.CenterVertically) {
@@ -859,6 +884,165 @@ private fun TransportOptionRow(
                     tint = LucidePalette.Accent,
                     modifier = Modifier.size(16.dp),
                 )
+            }
+        }
+    }
+}
+
+@Composable
+private fun AppearanceStyleCard(
+    selectedStyle: LucideUiStyle,
+    selectedAccent: LucideExpressiveAccent,
+    onSelectStyle: (LucideUiStyle) -> Unit,
+    onSelectAccent: (LucideExpressiveAccent) -> Unit,
+) {
+    val tokens = LocalLucideTokens.current
+    val cardShape = RoundedCornerShape(tokens.cardRadius)
+    Box(
+        modifier = Modifier
+            .fillMaxWidth()
+            .lucideGlassSurface(shape = cardShape, tokens = tokens, elevated = false),
+    ) {
+        Column(modifier = Modifier.padding(18.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text(
+                    text = "GÖRÜNÜM & TASARIM STİLİ",
+                    color = tokens.textSecondary,
+                    fontSize = 11.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    letterSpacing = 1.2.sp,
+                    modifier = Modifier.weight(1f),
+                )
+                Box(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(50))
+                        .background(tokens.accentContainer)
+                        .padding(horizontal = 9.dp, vertical = 3.dp),
+                ) {
+                    Text(
+                        text = selectedStyle.badge,
+                        color = tokens.accent,
+                        fontSize = 10.sp,
+                        fontWeight = FontWeight.SemiBold,
+                    )
+                }
+            }
+            Spacer(Modifier.height(12.dp))
+            LucideUiStyle.entries.forEachIndexed { index, style ->
+                val isSelected = style == selectedStyle
+                val itemShape = RoundedCornerShape(14.dp)
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(itemShape)
+                        .background(
+                            if (isSelected) tokens.accentContainer.copy(alpha = 0.72f)
+                            else tokens.surfaceVariant.copy(alpha = 0.45f),
+                        )
+                        .border(
+                            width = if (isSelected) 1.2.dp else 0.7.dp,
+                            color = if (isSelected) tokens.accent else tokens.outline.copy(alpha = 0.6f),
+                            shape = itemShape,
+                        )
+                        .clickable { onSelectStyle(style) }
+                        .padding(horizontal = 12.dp, vertical = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(18.dp)
+                            .clip(CircleShape)
+                            .background(if (isSelected) tokens.accent else tokens.surface)
+                            .border(
+                                width = 1.5.dp,
+                                color = if (isSelected) tokens.accent else tokens.textSecondary,
+                                shape = CircleShape,
+                            ),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        if (isSelected) {
+                            Box(
+                                modifier = Modifier
+                                    .size(7.dp)
+                                    .clip(CircleShape)
+                                    .background(tokens.onAccent),
+                            )
+                        }
+                    }
+                    Spacer(Modifier.width(12.dp))
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = style.title,
+                            color = tokens.textPrimary,
+                            fontSize = 14.sp,
+                            fontWeight = FontWeight.SemiBold,
+                        )
+                        Text(
+                            text = style.subtitle,
+                            color = tokens.textSecondary,
+                            fontSize = 11.sp,
+                            lineHeight = 15.sp,
+                        )
+                    }
+                }
+                if (index < LucideUiStyle.entries.lastIndex) {
+                    Spacer(Modifier.height(8.dp))
+                }
+            }
+
+            if (selectedStyle != LucideUiStyle.CLASSIC) {
+                Spacer(Modifier.height(14.dp))
+                Text(
+                    text = "VURGU RENGİ",
+                    color = tokens.textSecondary,
+                    fontSize = 11.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    letterSpacing = 1.1.sp,
+                )
+                Spacer(Modifier.height(8.dp))
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    LucideExpressiveAccent.entries
+                        .filter { it.isAvailable() }
+                        .forEach { accent ->
+                            val isSelected = accent == selectedAccent
+                            val chipShape = RoundedCornerShape(50)
+                            Row(
+                                modifier = Modifier
+                                    .clip(chipShape)
+                                    .background(
+                                        if (isSelected) tokens.accentContainer
+                                        else tokens.surfaceVariant.copy(alpha = 0.55f),
+                                    )
+                                    .border(
+                                        width = if (isSelected) 1.2.dp else 0.7.dp,
+                                        color = if (isSelected) tokens.accent else tokens.outline,
+                                        shape = chipShape,
+                                    )
+                                    .clickable { onSelectAccent(accent) }
+                                    .padding(horizontal = 10.dp, vertical = 7.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Box(
+                                    modifier = Modifier
+                                        .size(12.dp)
+                                        .clip(CircleShape)
+                                        .background(accent.swatch),
+                                )
+                                Spacer(Modifier.width(6.dp))
+                                Text(
+                                    text = accent.label,
+                                    color = if (isSelected) tokens.textPrimary else tokens.textSecondary,
+                                    fontSize = 12.sp,
+                                    fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Medium,
+                                )
+                            }
+                        }
+                }
             }
         }
     }

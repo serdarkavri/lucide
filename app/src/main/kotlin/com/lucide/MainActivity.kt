@@ -56,8 +56,11 @@ class MainActivity : ComponentActivity() {
         )[AppViewModel::class.java]
 
         setContent {
-            LucideTheme {
-                val state by viewModel.uiState.collectAsState()
+            val state by viewModel.uiState.collectAsState()
+            LucideTheme(
+                uiStyle = state.uiStyle,
+                expressiveAccent = state.expressiveAccent,
+            ) {
                 LaunchedEffect(state.secureScreenEnabled) {
                     if (state.secureScreenEnabled) {
                         window.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
@@ -99,6 +102,10 @@ class MainActivity : ComponentActivity() {
                         onToggleSecureScreen = viewModel::setSecureScreenEnabled,
                         presenceEnabled = state.presenceEnabled,
                         onTogglePresence = viewModel::setPresenceEnabled,
+                        uiStyle = state.uiStyle,
+                        expressiveAccent = state.expressiveAccent,
+                        onSelectUiStyle = viewModel::setUiStyle,
+                        onSelectExpressiveAccent = viewModel::setExpressiveAccent,
                         displayName = state.displayName,
                         onSaveDisplayName = viewModel::updateDisplayName,
                         serviceNodes = state.serviceNodes,

@@ -12,6 +12,8 @@ import com.lucide.data.LocalChatStore
 import com.lucide.data.LocalMessage
 import com.lucide.data.LocalState
 import com.lucide.data.MessageStatus
+import com.lucide.ui.theme.LucideExpressiveAccent
+import com.lucide.ui.theme.LucideUiStyle
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -95,6 +97,8 @@ data class AppUiState(
     val restoreSuccess: Boolean = false,
     val secureScreenEnabled: Boolean = true,
     val presenceEnabled: Boolean = true,
+    val uiStyle: LucideUiStyle = LucideUiStyle.LIQUID_GLASS,
+    val expressiveAccent: LucideExpressiveAccent = LucideExpressiveAccent.EMERALD,
     val onlinePeers: Set<String> = emptySet(),
     val lastSeenPeers: Map<String, Long> = emptyMap(),
     val typingPeers: Set<String> = emptySet(),
@@ -171,6 +175,12 @@ class AppViewModel(private val application: Application) : ViewModel() {
         AppUiState(
             secureScreenEnabled = settingsPrefs.getBoolean(KEY_SECURE_SCREEN, true),
             presenceEnabled = settingsPrefs.getBoolean(KEY_PRESENCE_ENABLED, true),
+            uiStyle = settingsPrefs.getString(KEY_UI_STYLE, null)
+                ?.let { runCatching { LucideUiStyle.valueOf(it) }.getOrNull() }
+                ?: LucideUiStyle.LIQUID_GLASS,
+            expressiveAccent = settingsPrefs.getString(KEY_EXPRESSIVE_ACCENT, null)
+                ?.let { runCatching { LucideExpressiveAccent.valueOf(it) }.getOrNull() }
+                ?: LucideExpressiveAccent.EMERALD,
             transportMode = settingsPrefs.getString(KEY_TRANSPORT_MODE, null)
                 ?.let { runCatching { TransportMode.valueOf(it) }.getOrNull() }
                 ?: TransportMode.DIRECT_P2P,
@@ -673,6 +683,20 @@ class AppViewModel(private val application: Application) : ViewModel() {
             stopOutboundTyping()
         }
         _uiState.update { it.copy(presenceEnabled = enabled) }
+    }
+
+    /** UpChord esinli arayuz tasarim stilini canli olarak degistirir. */
+    fun setUiStyle(style: LucideUiStyle) {
+        if (_uiState.value.uiStyle == style) return
+        settingsPrefs.edit().putString(KEY_UI_STYLE, style.name).apply()
+        _uiState.update { it.copy(uiStyle = style) }
+    }
+
+    /** Liquid Glass / Material 3 Expressive(+) vurgu rengini canli olarak degistirir. */
+    fun setExpressiveAccent(accent: LucideExpressiveAccent) {
+        if (_uiState.value.expressiveAccent == accent) return
+        settingsPrefs.edit().putString(KEY_EXPRESSIVE_ACCENT, accent.name).apply()
+        _uiState.update { it.copy(expressiveAccent = accent) }
     }
 
     private fun handleRemoteTyping(senderId: String, active: Boolean) {
@@ -2073,6 +2097,8 @@ class AppViewModel(private val application: Application) : ViewModel() {
         private const val SETTINGS_PREFS = "lucide_prefs"
         private const val KEY_SECURE_SCREEN = "secure_screen_enabled"
         private const val KEY_PRESENCE_ENABLED = "presence_enabled"
+        private const val KEY_UI_STYLE = "ui_style"
+        private const val KEY_EXPRESSIVE_ACCENT = "expressive_accent"
         private const val KEY_TRANSPORT_MODE = "transport_mode"
         private const val KEY_SERVICE_NODES = "service_nodes"
         private const val KEY_REGISTERED_USERNAME = "registered_username"

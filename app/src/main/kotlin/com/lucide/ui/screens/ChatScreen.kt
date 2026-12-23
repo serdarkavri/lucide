@@ -77,8 +77,11 @@ import com.lucide.ui.components.QrCodeDialog
 import com.lucide.ui.components.VoiceNotePlayerRow
 import com.lucide.ui.components.VoiceNoteRecorderBar
 import com.lucide.ui.components.copyUriToMediaCache
+import com.lucide.ui.theme.LocalLucideTokens
 import com.lucide.ui.theme.LucideIcons
 import com.lucide.ui.theme.LucidePalette
+import com.lucide.ui.theme.lucideAmbientBackdrop
+import com.lucide.ui.theme.lucideGlassSurface
 import com.lucide.viewmodel.GroupE2eeState
 import com.lucide.viewmodel.SafetyNumberState
 import kotlinx.coroutines.Dispatchers
@@ -219,16 +222,32 @@ fun ChatScreen(
         }
     }
 
-    Surface(modifier = Modifier.fillMaxSize(), color = LucidePalette.Background) {
+    val tokens = LocalLucideTokens.current
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .lucideAmbientBackdrop(tokens),
+    ) {
         Column(
             modifier = Modifier
                 .fillMaxSize()
-                .background(LucidePalette.Background)
                 .statusBarsPadding(),
         ) {
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
+                    .padding(
+                        horizontal = if (tokens.isClassic) 0.dp else 10.dp,
+                        vertical = if (tokens.isClassic) 0.dp else 6.dp,
+                    )
+                    .then(
+                        if (tokens.isClassic) Modifier
+                        else Modifier.lucideGlassSurface(
+                            shape = RoundedCornerShape(tokens.pillRadius),
+                            tokens = tokens,
+                            elevated = true,
+                        ),
+                    )
                     .padding(start = 4.dp, end = 10.dp, top = 4.dp, bottom = 4.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
@@ -691,7 +710,17 @@ fun ChatScreen(
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .padding(horizontal = 10.dp, vertical = 8.dp),
+                            .padding(horizontal = 10.dp, vertical = 8.dp)
+                            .then(
+                                if (tokens.isClassic) Modifier
+                                else Modifier
+                                    .lucideGlassSurface(
+                                        shape = RoundedCornerShape(tokens.pillRadius),
+                                        tokens = tokens,
+                                        elevated = true,
+                                    )
+                                    .padding(horizontal = 6.dp, vertical = 5.dp),
+                            ),
                         verticalAlignment = Alignment.Bottom,
                     ) {
                     if (canAttachMedia) {
@@ -702,7 +731,7 @@ fun ChatScreen(
                             Icon(
                                 imageVector = LucideIcons.Paperclip,
                                 contentDescription = "Fotoğraf veya dosya ekle",
-                                tint = LucidePalette.TextSecondary,
+                                tint = tokens.textSecondary,
                                 modifier = Modifier.size(20.dp),
                             )
                         }
@@ -719,24 +748,24 @@ fun ChatScreen(
                         placeholder = {
                             Text(
                                 text = "Mesaj yaz…",
-                                color = LucidePalette.TextSecondary,
+                                color = tokens.textSecondary,
                                 fontSize = 14.sp,
                             )
                         },
                         maxLines = 4,
                         shape = RoundedCornerShape(22.dp),
                         textStyle = TextStyle(
-                            color = LucidePalette.TextPrimary,
+                            color = tokens.textPrimary,
                             fontSize = 14.sp,
                         ),
                         colors = OutlinedTextFieldDefaults.colors(
-                            focusedTextColor = LucidePalette.TextPrimary,
-                            unfocusedTextColor = LucidePalette.TextPrimary,
-                            cursorColor = LucidePalette.Accent,
-                            focusedBorderColor = LucidePalette.Accent,
-                            unfocusedBorderColor = LucidePalette.Outline,
-                            focusedContainerColor = LucidePalette.Background,
-                            unfocusedContainerColor = LucidePalette.Background,
+                            focusedTextColor = tokens.textPrimary,
+                            unfocusedTextColor = tokens.textPrimary,
+                            cursorColor = tokens.accent,
+                            focusedBorderColor = if (tokens.isClassic) tokens.accent else Color.Transparent,
+                            unfocusedBorderColor = if (tokens.isClassic) tokens.outline else Color.Transparent,
+                            focusedContainerColor = if (tokens.isClassic) tokens.background else Color.Transparent,
+                            unfocusedContainerColor = if (tokens.isClassic) tokens.background else Color.Transparent,
                         ),
                     )
                     Spacer(Modifier.width(8.dp))
@@ -747,7 +776,7 @@ fun ChatScreen(
                             modifier = Modifier
                                 .size(46.dp)
                                 .clip(CircleShape)
-                                .background(if (canSend) LucidePalette.Accent else LucidePalette.SurfaceVariant)
+                                .background(if (canSend) tokens.accent else tokens.surfaceVariant)
                                 .clickable(enabled = canSend) {
                                     val editing = editTarget
                                     if (editing != null) {
@@ -989,7 +1018,14 @@ private fun MessageBubble(
     onLongPress: () -> Unit,
     onToggleReaction: (String) -> Unit,
 ) {
+    val tokens = LocalLucideTokens.current
     val outgoing = message.senderId == ownSenderId
+    val bubbleShape = RoundedCornerShape(
+        topStart = tokens.bubbleRadius,
+        topEnd = tokens.bubbleRadius,
+        bottomStart = if (outgoing) tokens.bubbleRadius else 5.dp,
+        bottomEnd = if (outgoing) 5.dp else tokens.bubbleRadius,
+    )
     Row(
         modifier = Modifier.fillMaxWidth(),
         horizontalArrangement = if (outgoing) Arrangement.End else Arrangement.Start,
@@ -1000,14 +1036,7 @@ private fun MessageBubble(
         ) {
             Surface(
                 modifier = Modifier
-                    .clip(
-                        RoundedCornerShape(
-                            topStart = 16.dp,
-                            topEnd = 16.dp,
-                            bottomStart = if (outgoing) 16.dp else 4.dp,
-                            bottomEnd = if (outgoing) 4.dp else 16.dp,
-                        ),
-                    )
+                    .clip(bubbleShape)
                     .combinedClickable(
                         onClick = {
                             if (outgoing && message.status == MessageStatus.QUEUED) {
@@ -1016,14 +1045,12 @@ private fun MessageBubble(
                         },
                         onLongClick = onLongPress,
                     ),
-                color = if (outgoing) OutgoingBubble else LucidePalette.Surface,
-                shape = RoundedCornerShape(
-                    topStart = 16.dp,
-                    topEnd = 16.dp,
-                    bottomStart = if (outgoing) 16.dp else 4.dp,
-                    bottomEnd = if (outgoing) 4.dp else 16.dp,
+                color = if (outgoing) tokens.outgoingBubble else tokens.incomingBubble,
+                shape = bubbleShape,
+                border = BorderStroke(
+                    width = if (tokens.isLiquidGlass) 0.9.dp else 1.dp,
+                    color = if (outgoing) tokens.outgoingBubbleBorder else tokens.incomingBubbleBorder,
                 ),
-                border = BorderStroke(1.dp, if (outgoing) OutgoingBubbleBorder else LucidePalette.Outline),
             ) {
                 Column(modifier = Modifier.padding(horizontal = 11.dp, vertical = 8.dp)) {
                     if (!outgoing && showSender && !senderLabel.isNullOrBlank()) {

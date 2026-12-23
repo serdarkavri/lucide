@@ -2,7 +2,10 @@ package com.lucide.ui.screens
 
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -29,6 +32,7 @@ import androidx.compose.material3.FloatingActionButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -53,8 +57,13 @@ import com.lucide.data.Chat
 import com.lucide.data.ChatFolder
 import com.lucide.data.ChatKind
 import com.lucide.ui.components.QrScannerDialog
+import com.lucide.ui.theme.LocalLucideTokens
 import com.lucide.ui.theme.LucideIcons
 import com.lucide.ui.theme.LucidePalette
+import com.lucide.ui.theme.LucideSegmentedPillBar
+import com.lucide.ui.theme.lucideAmbientBackdrop
+import com.lucide.ui.theme.lucideGlassSurface
+import com.lucide.ui.theme.lucidePressScale
 import com.lucide.viewmodel.AppUiState
 import com.lucide.viewmodel.CoreStatus
 import com.lucide.viewmodel.PeerLookupState
@@ -80,11 +89,12 @@ fun ChatListScreen(
     onOpenChat: (String) -> Unit,
 ) {
     val filtered = remember(state.chats, state.query, state.folder) { state.visibleChats() }
+    val tokens = LocalLucideTokens.current
 
     Box(
         modifier = Modifier
             .fillMaxSize()
-            .background(LucidePalette.Background),
+            .lucideAmbientBackdrop(tokens),
     ) {
         Column(
             modifier = Modifier
@@ -99,33 +109,52 @@ fun ChatListScreen(
             ) {
                 Text(
                     text = "Lucide",
-                    color = LucidePalette.TextPrimary,
-                    fontSize = 26.sp,
-                    fontWeight = FontWeight.Bold,
+                    color = tokens.textPrimary,
+                    fontSize = if (tokens.isClassic) 26.sp else 28.sp,
+                    fontWeight = if (tokens.isClassic) FontWeight.Bold else FontWeight.ExtraBold,
+                    letterSpacing = if (tokens.isClassic) 0.sp else (-0.5).sp,
                     modifier = Modifier.weight(1f),
                 )
                 CoreStatusPill(state.core)
-                Spacer(Modifier.width(2.dp))
-                IconButton(onClick = onOpenSettings) {
+                Spacer(Modifier.width(6.dp))
+                Box(
+                    modifier = Modifier
+                        .size(40.dp)
+                        .then(
+                            if (tokens.isClassic) {
+                                Modifier.clip(CircleShape)
+                            } else {
+                                Modifier.lucideGlassSurface(CircleShape, tokens, elevated = true)
+                            },
+                        )
+                        .clickable(onClick = onOpenSettings),
+                    contentAlignment = Alignment.Center,
+                ) {
                     Icon(
                         imageVector = LucideIcons.Sliders,
                         contentDescription = "Ayarlar",
-                        tint = LucidePalette.TextSecondary,
-                        modifier = Modifier.size(22.dp),
+                        tint = if (tokens.isClassic) tokens.textSecondary else tokens.textPrimary,
+                        modifier = Modifier.size(20.dp),
                     )
                 }
+                Spacer(Modifier.width(8.dp))
             }
 
+            val searchShape = RoundedCornerShape(tokens.pillRadius)
             OutlinedTextField(
                 value = state.query,
                 onValueChange = onQueryChange,
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = 16.dp),
+                    .padding(horizontal = 16.dp)
+                    .then(
+                        if (tokens.isClassic) Modifier
+                        else Modifier.lucideGlassSurface(searchShape, tokens, elevated = false),
+                    ),
                 placeholder = {
                     Text(
                         text = "Sohbet ara",
-                        color = LucidePalette.TextSecondary,
+                        color = tokens.textSecondary,
                         fontSize = 14.sp,
                     )
                 },
@@ -133,7 +162,7 @@ fun ChatListScreen(
                     Icon(
                         imageVector = LucideIcons.Search,
                         contentDescription = null,
-                        tint = LucidePalette.TextSecondary,
+                        tint = tokens.textSecondary,
                         modifier = Modifier.size(20.dp),
                     )
                 },
@@ -143,7 +172,7 @@ fun ChatListScreen(
                             Icon(
                                 imageVector = LucideIcons.X,
                                 contentDescription = "Aramayı temizle",
-                                tint = LucidePalette.TextSecondary,
+                                tint = tokens.textSecondary,
                                 modifier = Modifier.size(18.dp),
                             )
                         }
@@ -152,28 +181,47 @@ fun ChatListScreen(
                     null
                 },
                 singleLine = true,
-                shape = RoundedCornerShape(14.dp),
+                shape = searchShape,
                 textStyle = TextStyle(
-                    color = LucidePalette.TextPrimary,
+                    color = tokens.textPrimary,
                     fontSize = 14.sp,
+                ),
+                colors = OutlinedTextFieldDefaults.colors(
+                    focusedTextColor = tokens.textPrimary,
+                    unfocusedTextColor = tokens.textPrimary,
+                    cursorColor = tokens.accent,
+                    focusedBorderColor = if (tokens.isClassic) tokens.accent else Color.Transparent,
+                    unfocusedBorderColor = if (tokens.isClassic) tokens.outline else Color.Transparent,
+                    focusedContainerColor = Color.Transparent,
+                    unfocusedContainerColor = Color.Transparent,
                 ),
             )
 
-            Spacer(Modifier.height(6.dp))
+            Spacer(Modifier.height(10.dp))
 
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 8.dp),
-            ) {
-                ChatFolder.entries.forEach { folder ->
-                    FolderTab(
-                        label = folderLabel(folder),
-                        selected = state.folder == folder,
-                        onClick = { onFolderSelect(folder) },
-                        modifier = Modifier.weight(1f),
-                    )
+            if (tokens.isClassic) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 8.dp),
+                ) {
+                    ChatFolder.entries.forEach { folder ->
+                        FolderTab(
+                            label = folderLabel(folder),
+                            selected = state.folder == folder,
+                            onClick = { onFolderSelect(folder) },
+                            modifier = Modifier.weight(1f),
+                        )
+                    }
                 }
+            } else {
+                val folders = ChatFolder.entries
+                LucideSegmentedPillBar(
+                    labels = folders.map { folderLabel(it) },
+                    selectedIndex = folders.indexOf(state.folder).coerceAtLeast(0),
+                    onSelect = { idx -> folders.getOrNull(idx)?.let(onFolderSelect) },
+                    modifier = Modifier.padding(horizontal = 16.dp),
+                )
             }
 
             Box(
@@ -229,14 +277,22 @@ fun ChatListScreen(
                     }
                 }
 
+                val fabShape = RoundedCornerShape(tokens.fabRadius)
                 FloatingActionButton(
                     onClick = onOpenCreate,
                     modifier = Modifier
                         .align(Alignment.BottomEnd)
-                        .padding(20.dp),
-                    containerColor = LucidePalette.Accent,
-                    contentColor = LucidePalette.OnAccent,
-                    shape = RoundedCornerShape(18.dp),
+                        .padding(20.dp)
+                        .then(
+                            if (tokens.useGlassChrome) {
+                                Modifier.border(1.dp, Color.White.copy(alpha = 0.28f), fabShape)
+                            } else {
+                                Modifier
+                            },
+                        ),
+                    containerColor = tokens.accent,
+                    contentColor = tokens.onAccent,
+                    shape = fabShape,
                 ) {
                     Icon(
                         imageVector = LucideIcons.Plus,
@@ -263,10 +319,11 @@ fun ChatListScreen(
 
 @Composable
 private fun CoreStatusPill(core: CoreStatus) {
+    val tokens = LocalLucideTokens.current
     val dotColor = when (core) {
-        CoreStatus.Loading -> LucidePalette.TextSecondary
-        is CoreStatus.Ready -> LucidePalette.Accent
-        is CoreStatus.Error -> LucidePalette.Error
+        CoreStatus.Loading -> tokens.textSecondary
+        is CoreStatus.Ready -> tokens.accent
+        is CoreStatus.Error -> tokens.error
     }
     val label = when (core) {
         CoreStatus.Loading -> "…"
@@ -275,9 +332,8 @@ private fun CoreStatusPill(core: CoreStatus) {
     }
     Row(
         modifier = Modifier
-            .clip(RoundedCornerShape(50))
-            .background(LucidePalette.Surface)
-            .padding(horizontal = 10.dp, vertical = 6.dp),
+            .lucideGlassSurface(RoundedCornerShape(50), tokens, elevated = true)
+            .padding(horizontal = 11.dp, vertical = 6.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Box(
@@ -289,7 +345,7 @@ private fun CoreStatusPill(core: CoreStatus) {
         Spacer(Modifier.width(6.dp))
         Text(
             text = label,
-            color = if (core is CoreStatus.Error) LucidePalette.Error else LucidePalette.TextSecondary,
+            color = if (core is CoreStatus.Error) tokens.error else tokens.textSecondary,
             fontSize = 11.sp,
             fontWeight = FontWeight.SemiBold,
             fontFamily = if (core is CoreStatus.Ready) FontFamily.Monospace else FontFamily.SansSerif,
@@ -331,14 +387,25 @@ private fun FolderTab(
 
 @Composable
 private fun ChatRow(chat: Chat, onClick: () -> Unit) {
-    Surface(
+    val tokens = LocalLucideTokens.current
+    val interaction = remember { MutableInteractionSource() }
+    val pressed by interaction.collectIsPressedAsState()
+    val cardShape = RoundedCornerShape(tokens.cardRadius)
+    val avatarShape = if (tokens.isExpressive || tokens.isExpressivePlus) {
+        RoundedCornerShape(16.dp)
+    } else {
+        CircleShape
+    }
+    Box(
         modifier = Modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(16.dp))
-            .clickable(onClick = onClick),
-        color = LucidePalette.Surface,
-        shape = RoundedCornerShape(16.dp),
-        border = BorderStroke(1.dp, LucidePalette.Outline),
+            .lucidePressScale(pressed, tokens.style)
+            .lucideGlassSurface(shape = cardShape, tokens = tokens, elevated = false)
+            .clickable(
+                interactionSource = interaction,
+                indication = null,
+                onClick = onClick,
+            ),
     ) {
         Row(
             modifier = Modifier.padding(14.dp),
@@ -347,14 +414,21 @@ private fun ChatRow(chat: Chat, onClick: () -> Unit) {
             Box(
                 modifier = Modifier
                     .size(48.dp)
-                    .clip(CircleShape)
-                    .background(LucidePalette.SurfaceVariant),
+                    .clip(avatarShape)
+                    .background(if (tokens.isClassic) tokens.surfaceVariant else tokens.accentContainer)
+                    .then(
+                        if (tokens.useGlassChrome) {
+                            Modifier.border(0.8.dp, tokens.accent.copy(alpha = 0.35f), avatarShape)
+                        } else {
+                            Modifier
+                        },
+                    ),
                 contentAlignment = Alignment.Center,
             ) {
                 Icon(
                     imageVector = chatIcon(chat.kind),
                     contentDescription = null,
-                    tint = LucidePalette.Accent,
+                    tint = tokens.accent,
                     modifier = Modifier.size(22.dp),
                 )
             }
@@ -363,7 +437,7 @@ private fun ChatRow(chat: Chat, onClick: () -> Unit) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Text(
                         text = chat.title,
-                        color = LucidePalette.TextPrimary,
+                        color = tokens.textPrimary,
                         fontSize = 15.sp,
                         fontWeight = FontWeight.SemiBold,
                         maxLines = 1,
@@ -374,7 +448,7 @@ private fun ChatRow(chat: Chat, onClick: () -> Unit) {
                         Spacer(Modifier.width(8.dp))
                         Text(
                             text = formatChatTime(timestamp),
-                            color = LucidePalette.TextSecondary,
+                            color = tokens.textSecondary,
                             fontSize = 11.sp,
                         )
                     }
@@ -382,7 +456,7 @@ private fun ChatRow(chat: Chat, onClick: () -> Unit) {
                 Spacer(Modifier.height(3.dp))
                 Text(
                     text = chatSubtitle(chat),
-                    color = LucidePalette.TextSecondary,
+                    color = tokens.textSecondary,
                     fontSize = 12.sp,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
@@ -391,7 +465,7 @@ private fun ChatRow(chat: Chat, onClick: () -> Unit) {
             Icon(
                 imageVector = LucideIcons.ChevronRight,
                 contentDescription = null,
-                tint = LucidePalette.TextSecondary,
+                tint = tokens.textSecondary,
                 modifier = Modifier.size(18.dp),
             )
         }
