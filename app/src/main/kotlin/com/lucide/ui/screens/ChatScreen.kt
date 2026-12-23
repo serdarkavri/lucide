@@ -150,6 +150,8 @@ fun ChatScreen(
     peerLastSeenMs: Long? = null,
     peerTyping: Boolean = false,
     onTypingChanged: (String) -> Unit = {},
+    forwardTargets: List<Chat> = emptyList(),
+    onForwardMessage: (String, String) -> Unit = { _, _ -> },
 ) {
     BackHandler(onBack = onBack)
     val context = LocalContext.current
@@ -163,6 +165,7 @@ fun ChatScreen(
     var replyTarget by remember(chat.id) { mutableStateOf<LocalMessage?>(null) }
     var editTarget by remember(chat.id) { mutableStateOf<LocalMessage?>(null) }
     var actionTarget by remember(chat.id) { mutableStateOf<LocalMessage?>(null) }
+    var forwardTarget by remember(chat.id) { mutableStateOf<LocalMessage?>(null) }
     var searchOpen by remember(chat.id) { mutableStateOf(false) }
     var searchQuery by remember(chat.id) { mutableStateOf("") }
     var searchMatchCursor by remember(chat.id, searchQuery) { mutableStateOf(0) }
@@ -1107,6 +1110,16 @@ fun ChatScreen(
                             actionTarget = null
                         },
                     )
+                    if (target.body.isNotBlank() && forwardTargets.isNotEmpty()) {
+                        ActionDialogRow(
+                            icon = LucideIcons.Send,
+                            label = "İlet",
+                            onClick = {
+                                forwardTarget = target
+                                actionTarget = null
+                            },
+                        )
+                    }
                     ActionDialogRow(
                         icon = LucideIcons.Copy,
                         label = "Kopyala",
@@ -1138,6 +1151,49 @@ fun ChatScreen(
             dismissButton = {
                 TextButton(onClick = { actionTarget = null }) {
                     Text(text = "Vazgeç", color = LucidePalette.TextSecondary)
+                }
+            },
+        )
+    }
+
+    forwardTarget?.let { target ->
+        AlertDialog(
+            onDismissRequest = { forwardTarget = null },
+            containerColor = tokens.surface,
+            title = {
+                Text(
+                    text = "Mesajı İlet",
+                    color = tokens.textPrimary,
+                    fontSize = 16.sp,
+                    fontWeight = FontWeight.SemiBold,
+                )
+            },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    forwardTargets.take(12).forEach { dest ->
+                        TextButton(
+                            onClick = {
+                                onForwardMessage(target.id, dest.id)
+                                Toast.makeText(context, "${dest.title} sohbetine iletildi", Toast.LENGTH_SHORT).show()
+                                forwardTarget = null
+                            },
+                            modifier = Modifier.fillMaxWidth(),
+                        ) {
+                            Text(
+                                text = dest.title,
+                                color = tokens.textPrimary,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.fillMaxWidth(),
+                            )
+                        }
+                    }
+                }
+            },
+            confirmButton = {},
+            dismissButton = {
+                TextButton(onClick = { forwardTarget = null }) {
+                    Text(text = "Vazgeç", color = tokens.textSecondary)
                 }
             },
         )

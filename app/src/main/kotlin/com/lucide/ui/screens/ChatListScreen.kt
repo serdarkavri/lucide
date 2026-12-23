@@ -1,9 +1,11 @@
 package com.lucide.ui.screens
 
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Arrangement
@@ -87,9 +89,13 @@ fun ChatListScreen(
     onOpenSettings: () -> Unit,
     onRetryCore: () -> Unit,
     onOpenChat: (String) -> Unit,
+    onToggleChatPin: (String) -> Unit = {},
+    onToggleChatMute: (String) -> Unit = {},
+    onMarkChatRead: (String) -> Unit = {},
 ) {
     val filtered = remember(state.chats, state.query, state.folder) { state.visibleChats() }
     val tokens = LocalLucideTokens.current
+    var menuChat by remember { mutableStateOf<Chat?>(null) }
 
     Box(
         modifier = Modifier
@@ -270,6 +276,7 @@ fun ChatListScreen(
                                     ChatRow(
                                         chat = chat,
                                         onClick = { onOpenChat(chat.id) },
+                                        onLongPress = { menuChat = chat },
                                     )
                                 }
                             }
@@ -302,6 +309,74 @@ fun ChatListScreen(
                 }
             }
         }
+    }
+
+    menuChat?.let { target ->
+        AlertDialog(
+            onDismissRequest = { menuChat = null },
+            containerColor = tokens.surface,
+            title = {
+                Text(
+                    text = target.title,
+                    color = tokens.textPrimary,
+                    fontSize = 16.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    TextButton(
+                        onClick = {
+                            onToggleChatPin(target.id)
+                            menuChat = null
+                        },
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Text(
+                            text = if (target.pinned) "Sabitlemeyi kaldır" else "Sohbeti başa sabitle",
+                            color = tokens.textPrimary,
+                            modifier = Modifier.fillMaxWidth(),
+                        )
+                    }
+                    TextButton(
+                        onClick = {
+                            onToggleChatMute(target.id)
+                            menuChat = null
+                        },
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Text(
+                            text = if (target.muted) "Bildirim sesini aç" else "Bildirimleri sessize al",
+                            color = tokens.textPrimary,
+                            modifier = Modifier.fillMaxWidth(),
+                        )
+                    }
+                    if (target.unreadCount > 0) {
+                        TextButton(
+                            onClick = {
+                                onMarkChatRead(target.id)
+                                menuChat = null
+                            },
+                            modifier = Modifier.fillMaxWidth(),
+                        ) {
+                            Text(
+                                text = "Okundu olarak işaretle",
+                                color = tokens.accent,
+                                modifier = Modifier.fillMaxWidth(),
+                            )
+                        }
+                    }
+                }
+            },
+            confirmButton = {},
+            dismissButton = {
+                TextButton(onClick = { menuChat = null }) {
+                    Text("Kapat", color = tokens.textSecondary)
+                }
+            },
+        )
     }
 
     if (state.createDialogVisible) {
@@ -385,8 +460,13 @@ private fun FolderTab(
     }
 }
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
-private fun ChatRow(chat: Chat, onClick: () -> Unit) {
+private fun ChatRow(
+    chat: Chat,
+    onClick: () -> Unit,
+    onLongPress: () -> Unit,
+) {
     val tokens = LocalLucideTokens.current
     val interaction = remember { MutableInteractionSource() }
     val pressed by interaction.collectIsPressedAsState()
@@ -401,10 +481,11 @@ private fun ChatRow(chat: Chat, onClick: () -> Unit) {
             .fillMaxWidth()
             .lucidePressScale(pressed, tokens.style)
             .lucideGlassSurface(shape = cardShape, tokens = tokens, elevated = false)
-            .clickable(
+            .combinedClickable(
                 interactionSource = interaction,
                 indication = null,
                 onClick = onClick,
+                onLongClick = onLongPress,
             ),
     ) {
         Row(
@@ -454,20 +535,58 @@ private fun ChatRow(chat: Chat, onClick: () -> Unit) {
                     }
                 }
                 Spacer(Modifier.height(3.dp))
-                Text(
-                    text = chatSubtitle(chat),
-                    color = tokens.textSecondary,
-                    fontSize = 12.sp,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text(
+                        text = chatSubtitle(chat),
+                        color = tokens.textSecondary,
+                        fontSize = 12.sp,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f),
+                    )
+                    if (chat.pinned) {
+                        Spacer(Modifier.width(6.dp))
+                        Icon(
+                            imageVector = LucideIcons.Pin,
+                            contentDescription = "Sabitli",
+                            tint = tokens.accent,
+                            modifier = Modifier.size(13.dp),
+                        )
+                    }
+                    if (chat.muted) {
+                        Spacer(Modifier.width(5.dp))
+                        Text(
+                            text = "sessiz",
+                            color = tokens.textSecondary,
+                            fontSize = 10.sp,
+                        )
+                    }
+                }
+            }
+            if (chat.unreadCount > 0) {
+                Spacer(Modifier.width(8.dp))
+                Box(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(50))
+                        .background(if (chat.muted) tokens.surfaceVariant else tokens.accent)
+                        .padding(horizontal = 8.dp, vertical = 3.dp),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Text(
+                        text = if (chat.unreadCount > 99) "99+" else chat.unreadCount.toString(),
+                        color = if (chat.muted) tokens.textSecondary else tokens.onAccent,
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.Bold,
+                    )
+                }
+            } else {
+                Icon(
+                    imageVector = LucideIcons.ChevronRight,
+                    contentDescription = null,
+                    tint = tokens.textSecondary,
+                    modifier = Modifier.size(18.dp),
                 )
             }
-            Icon(
-                imageVector = LucideIcons.ChevronRight,
-                contentDescription = null,
-                tint = tokens.textSecondary,
-                modifier = Modifier.size(18.dp),
-            )
         }
     }
 }

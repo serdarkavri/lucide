@@ -112,3 +112,12 @@
 - [x] `MessageNotifier`: Sıfır FCM / Google Play Services ile yerel Android mesaj bildirimleri (`lucide_messages` kanalı, kilit ekranında içerik daima gizli, tıklayınca doğrudan ilgili sohbete atlama)
 - [x] Ayarlar → "Yerel Mesaj Bildirimleri" ve "Bildirimde Mesaj Önizlemesi" gizlilik anahtarları + Android 13+ `POST_NOTIFICATIONS` izni
 - [x] `ChatScreen`: Üst çubuktan açılan sohbet içi mesaj/dosya arama çubuğu, eşleşme sayacı (`1/N`), yukarı/aşağı atlama ve vurgulu balon kenarlığı
+
+## Faz 8 — Sohbet Yönetimi, Görünüm & Cihaz İçi Gizlilik Kilidi
+### Faz 8.0 — UpChord Esinli Liquid Glass & Material 3 Expressive+ Arayüzü (TAMAMLANDI)
+- [x] `LucideDesignSystem.kt` + `LucideTheme.kt`: Liquid Glass, Material 3 Expressive, Material 3 Expressive+ ve Klasik Lucide canlı geçiş
+- [x] Kayan cam klasör seçici (`LucideSegmentedPillBar`), aurora arka plan, yaylı dokunma tepkisi ve Android 12+ dinamik vurgu renkleri
+### Faz 8.1 — Sohbet Yönetimi & Cihaz İçi PIN Kilidi (TAMAMLANDI)
+- [x] Okunmamış mesaj rozeti (`unreadCount`), sohbeti başa sabitleme (`pinned`) ve sohbet bazlı bildirim susturma (`muted`) + uzun basma sohbet menüsü
+- [x] Mesaj iletme (`İlet`): sohbet içi uzun basma menüsünden seçili metni başka sohbete tek dokunuşla iletme
+- [x] Sıfır Play Services cihaz içi 6 haneli gizlilik PIN kilidi (`AppLockStore` PBKDF2-HMAC-SHA256 + `AppLockScreen` Liquid Glass/Expressive+ tuş takımı)

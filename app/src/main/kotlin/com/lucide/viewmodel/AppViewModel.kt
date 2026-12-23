@@ -3,6 +3,7 @@ package com.lucide.viewmodel
 import android.app.Application
 import android.content.Context
 import androidx.lifecycle.ViewModel
+import com.lucide.bridge.AppLockStore
 import com.lucide.bridge.HardwareKeyStore
 import com.lucide.bridge.MessageNotifier
 import com.lucide.bridge.P2PForegroundService
@@ -102,6 +103,8 @@ data class AppUiState(
     val expressiveAccent: LucideExpressiveAccent = LucideExpressiveAccent.EMERALD,
     val notificationsEnabled: Boolean = true,
     val notificationPreviewEnabled: Boolean = false,
+    val appLockEnabled: Boolean = false,
+    val appLocked: Boolean = false,
     val onlinePeers: Set<String> = emptySet(),
     val lastSeenPeers: Map<String, Long> = emptyMap(),
     val typingPeers: Set<String> = emptySet(),
@@ -134,7 +137,10 @@ fun AppUiState.visibleChats(): List<Chat> {
         chat.title.lowercase().contains(normalized) ||
             chat.accountId?.lowercase()?.contains(normalized) == true ||
             chat.lastMessage?.lowercase()?.contains(normalized) == true
-    }
+    }.sortedWith(
+        compareByDescending<Chat> { it.pinned }
+            .thenByDescending { it.lastMessageAt ?: it.createdAt },
+    )
 }
 
 class AppViewModel(private val application: Application) : ViewModel() {
@@ -190,6 +196,8 @@ class AppViewModel(private val application: Application) : ViewModel() {
                 ?: LucideExpressiveAccent.EMERALD,
             notificationsEnabled = settingsPrefs.getBoolean(KEY_NOTIFICATIONS_ENABLED, true),
             notificationPreviewEnabled = settingsPrefs.getBoolean(KEY_NOTIFICATION_PREVIEW, false),
+            appLockEnabled = AppLockStore.isPinConfigured(application),
+            appLocked = AppLockStore.isPinConfigured(application),
             transportMode = settingsPrefs.getString(KEY_TRANSPORT_MODE, null)
                 ?.let { runCatching { TransportMode.valueOf(it) }.getOrNull() }
                 ?: TransportMode.DIRECT_P2P,
@@ -416,6 +424,7 @@ class AppViewModel(private val application: Application) : ViewModel() {
                 if (_uiState.value.activeChatId == chat.id && appInForeground) {
                     sendReadReceiptAsync(event.senderId, event.msgId)
                 } else {
+                    incrementUnread(chat.id)
                     val notifTitle = refreshed.firstOrNull { it.id == chat.id }?.title ?: chat.title
                     maybeNotifyIncoming(chat.id, notifTitle, event.text)
                 }
@@ -479,6 +488,7 @@ class AppViewModel(private val application: Application) : ViewModel() {
                 if (_uiState.value.activeChatId == chat.id && appInForeground) {
                     sendReadReceiptAsync(event.senderId, event.msgId)
                 } else {
+                    incrementUnread(chat.id)
                     val notifTitle = refreshed.firstOrNull { it.id == chat.id }?.title ?: chat.title
                     val preview = when {
                         event.durationMs > 0u -> "Sesli mesaj"
@@ -523,6 +533,9 @@ class AppViewModel(private val application: Application) : ViewModel() {
                 }
                 persistCurrent()
                 if (!event.senderId.equals(currentSenderId(), ignoreCase = true)) {
+                    if (!(_uiState.value.activeChatId == chat.id && appInForeground)) {
+                        incrementUnread(chat.id)
+                    }
                     val senderLabel = LocalChatStore.resolvePeerLabel(
                         accountId = event.senderId,
                         peerNames = updatedPeerNames,
@@ -745,18 +758,97 @@ class AppViewModel(private val application: Application) : ViewModel() {
 
     fun setAppInForeground(foreground: Boolean) {
         appInForeground = foreground
-        if (foreground) {
-            _uiState.value.activeChatId?.let { activeId ->
-                MessageNotifier.cancelForChat(application, activeId)
-                sendReadReceiptsForChat(activeId)
+        if (!foreground) {
+            if (_uiState.value.appLockEnabled) {
+                _uiState.update { it.copy(appLocked = true) }
             }
-            pendingNotificationChatId?.let { target ->
-                if (_uiState.value.initialized) {
-                    pendingNotificationChatId = null
-                    openChatFromNotification(target)
-                }
+            return
+        }
+        _uiState.value.activeChatId?.let { activeId ->
+            MessageNotifier.cancelForChat(application, activeId)
+            markChatRead(activeId)
+            sendReadReceiptsForChat(activeId)
+        }
+        pendingNotificationChatId?.let { target ->
+            if (_uiState.value.initialized) {
+                pendingNotificationChatId = null
+                openChatFromNotification(target)
             }
         }
+    }
+
+    /** Faz 8.1: 6 haneli gizlilik PIN'ini dogrular ve kilidi acar. */
+    fun unlockWithPin(pin: String): Boolean {
+        val ok = AppLockStore.verifyPin(application, pin)
+        if (ok) {
+            _uiState.update { it.copy(appLocked = false) }
+        }
+        return ok
+    }
+
+    /** Faz 8.1: 6 haneli gizlilik PIN'ini kaydeder ve kilit korumasini acar. */
+    fun enableAppLock(pin: String) {
+        if (pin.length != 6 || !pin.all { it.isDigit() }) return
+        AppLockStore.setPin(application, pin)
+        _uiState.update { it.copy(appLockEnabled = true, appLocked = false) }
+    }
+
+    /** Faz 8.1: Gizlilik PIN kilidini kaldirir. */
+    fun disableAppLock() {
+        AppLockStore.clearPin(application)
+        _uiState.update { it.copy(appLockEnabled = false, appLocked = false) }
+    }
+
+    /** Faz 8.1: Sohbeti listenin ustune sabitler/kaldirir. */
+    fun toggleChatPin(chatId: String) {
+        _uiState.update { state ->
+            state.copy(
+                chats = state.chats.map { if (it.id == chatId) it.copy(pinned = !it.pinned) else it },
+            )
+        }
+        persistCurrent()
+    }
+
+    /** Faz 8.1: Sohbet bildirimlerini sessize alir/acar. */
+    fun toggleChatMute(chatId: String) {
+        _uiState.update { state ->
+            state.copy(
+                chats = state.chats.map { if (it.id == chatId) it.copy(muted = !it.muted) else it },
+            )
+        }
+        persistCurrent()
+    }
+
+    /** Faz 8.1: Sohbetin okunmamis sayacini sifirlar. */
+    fun markChatRead(chatId: String) {
+        val chat = _uiState.value.chats.firstOrNull { it.id == chatId } ?: return
+        if (chat.unreadCount == 0) return
+        MessageNotifier.cancelForChat(application, chatId)
+        _uiState.update { state ->
+            state.copy(
+                chats = state.chats.map { if (it.id == chatId) it.copy(unreadCount = 0) else it },
+            )
+        }
+        persistCurrent()
+    }
+
+    private fun incrementUnread(chatId: String) {
+        _uiState.update { state ->
+            state.copy(
+                chats = state.chats.map {
+                    if (it.id == chatId) it.copy(unreadCount = it.unreadCount + 1) else it
+                },
+            )
+        }
+        persistCurrent()
+    }
+
+    /** Faz 8.1: Secili metin mesajini baska bir sohbete iletir. */
+    fun forwardMessage(sourceMessageId: String, targetChatId: String) {
+        val source = _uiState.value.messages.firstOrNull { it.id == sourceMessageId } ?: return
+        val text = source.body.trim()
+        if (text.isEmpty()) return
+        sendMessage(targetChatId, "↪ $text", null)
     }
 
     fun openChatFromNotification(chatId: String) {
@@ -773,6 +865,7 @@ class AppViewModel(private val application: Application) : ViewModel() {
     private fun maybeNotifyIncoming(chatId: String, title: String, preview: String) {
         val state = _uiState.value
         if (!state.notificationsEnabled) return
+        if (state.chats.firstOrNull { it.id == chatId }?.muted == true) return
         if (appInForeground && state.activeChatId == chatId) return
         MessageNotifier.showIncomingMessage(
             context = application,
@@ -1361,6 +1454,7 @@ class AppViewModel(private val application: Application) : ViewModel() {
     fun openChat(chatId: String) {
         if (_uiState.value.chats.none { it.id == chatId }) return
         MessageNotifier.cancelForChat(application, chatId)
+        markChatRead(chatId)
         purgeExpiredMessages()
         _uiState.update { it.copy(activeChatId = chatId, sendError = null) }
         sendReadReceiptsForChat(chatId)

@@ -69,6 +69,12 @@ data class Chat(
     val inviteCode: String? = null,
     /** Faz 5.1: Topic olusturanin Account ID'si (kanalda tek yayinci). */
     val ownerId: String? = null,
+    /** Faz 8.1: Sohbeti listenin ustune sabitler. */
+    val pinned: Boolean = false,
+    /** Faz 8.1: Bu sohbetten gelen yerel P2P bildirimlerini susturur. */
+    val muted: Boolean = false,
+    /** Faz 8.1: Okunmamis gelen mesaj sayaci. */
+    val unreadCount: Int = 0,
 )
 
 data class LocalState(
@@ -187,6 +193,9 @@ class LocalChatStore(private val filesDir: File) {
                             topicId = topicId,
                             inviteCode = inviteCode,
                             ownerId = ownerId,
+                            pinned = item.optBoolean("pinned", false),
+                            muted = item.optBoolean("muted", false),
+                            unreadCount = item.optInt("unreadCount", 0).coerceAtLeast(0),
                         )
                     )
                 }
@@ -317,6 +326,9 @@ class LocalChatStore(private val filesDir: File) {
                                 chat.topicId?.let { put("topicId", it) }
                                 chat.inviteCode?.let { put("inviteCode", it) }
                                 chat.ownerId?.let { put("ownerId", it) }
+                                put("pinned", chat.pinned)
+                                put("muted", chat.muted)
+                                put("unreadCount", chat.unreadCount)
                             }
                         )
                     }

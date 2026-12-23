@@ -22,6 +22,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.OutlinedTextField
@@ -90,6 +91,9 @@ fun SettingsScreen(
     notificationPreviewEnabled: Boolean = false,
     onToggleNotifications: (Boolean) -> Unit = {},
     onToggleNotificationPreview: (Boolean) -> Unit = {},
+    appLockEnabled: Boolean = false,
+    onEnableAppLock: (String) -> Unit = {},
+    onDisableAppLock: () -> Unit = {},
     displayName: String = "",
     onSaveDisplayName: (String) -> Unit = {},
     serviceNodes: List<String> = emptyList(),
@@ -110,6 +114,9 @@ fun SettingsScreen(
     var nameSaved by remember { mutableStateOf(false) }
     var uniqueNameInput by remember(registeredUsername) { mutableStateOf(registeredUsername.orEmpty()) }
     var nodeInput by remember { mutableStateOf("") }
+    var pinDialogVisible by remember { mutableStateOf(false) }
+    var pinInput by remember { mutableStateOf("") }
+    var pinError by remember { mutableStateOf<String?>(null) }
     val ready = core as? CoreStatus.Ready
 
     LaunchedEffect(nameSaved) {
@@ -733,6 +740,112 @@ fun SettingsScreen(
                             onCheckedChange = onToggleSecureScreen,
                         )
                     }
+                }
+
+                Spacer(Modifier.height(14.dp))
+
+                Surface(
+                    modifier = Modifier.fillMaxWidth(),
+                    color = tokens.surface,
+                    shape = RoundedCornerShape(tokens.cardRadius),
+                    border = BorderStroke(1.dp, tokens.outline),
+                ) {
+                    Row(
+                        modifier = Modifier.padding(18.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = "Uygulama Kilidi (6 Haneli PIN)",
+                                color = tokens.textPrimary,
+                                fontSize = 14.sp,
+                                fontWeight = FontWeight.SemiBold,
+                            )
+                            Spacer(Modifier.height(2.dp))
+                            Text(
+                                text = "Açıkken arka plandan dönüşte cihaz içi PBKDF2-SHA256 PIN sorulur.",
+                                color = tokens.textSecondary,
+                                fontSize = 12.sp,
+                                lineHeight = 17.sp,
+                            )
+                        }
+                        Spacer(Modifier.width(8.dp))
+                        Switch(
+                            checked = appLockEnabled,
+                            onCheckedChange = { enable ->
+                                if (enable) {
+                                    pinInput = ""
+                                    pinError = null
+                                    pinDialogVisible = true
+                                } else {
+                                    onDisableAppLock()
+                                }
+                            },
+                        )
+                    }
+                }
+
+                if (pinDialogVisible) {
+                    AlertDialog(
+                        onDismissRequest = { pinDialogVisible = false },
+                        containerColor = tokens.surface,
+                        title = {
+                            Text(
+                                text = "6 Haneli PIN Belirle",
+                                color = tokens.textPrimary,
+                                fontSize = 16.sp,
+                                fontWeight = FontWeight.SemiBold,
+                            )
+                        },
+                        text = {
+                            Column {
+                                OutlinedTextField(
+                                    value = pinInput,
+                                    onValueChange = { raw ->
+                                        pinInput = raw.filter { it.isDigit() }.take(6)
+                                        pinError = null
+                                    },
+                                    singleLine = true,
+                                    placeholder = { Text("6 rakam girin", color = tokens.textSecondary) },
+                                    textStyle = TextStyle(
+                                        color = tokens.textPrimary,
+                                        fontFamily = FontFamily.Monospace,
+                                        fontSize = 16.sp,
+                                    ),
+                                    colors = OutlinedTextFieldDefaults.colors(
+                                        focusedTextColor = tokens.textPrimary,
+                                        unfocusedTextColor = tokens.textPrimary,
+                                        focusedBorderColor = tokens.accent,
+                                        unfocusedBorderColor = tokens.outline,
+                                        cursorColor = tokens.accent,
+                                    ),
+                                )
+                                pinError?.let { err ->
+                                    Spacer(Modifier.height(6.dp))
+                                    Text(text = err, color = tokens.error, fontSize = 12.sp)
+                                }
+                            }
+                        },
+                        confirmButton = {
+                            TextButton(
+                                onClick = {
+                                    if (pinInput.length != 6) {
+                                        pinError = "PIN tam 6 rakam olmalıdır"
+                                    } else {
+                                        onEnableAppLock(pinInput)
+                                        pinDialogVisible = false
+                                    }
+                                },
+                            ) {
+                                Text("Kaydet", color = tokens.accent, fontWeight = FontWeight.SemiBold)
+                            }
+                        },
+                        dismissButton = {
+                            TextButton(onClick = { pinDialogVisible = false }) {
+                                Text("Vazgeç", color = tokens.textSecondary)
+                            }
+                        },
+                    )
                 }
 
                 Spacer(Modifier.height(14.dp))

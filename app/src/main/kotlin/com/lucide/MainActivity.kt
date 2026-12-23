@@ -35,6 +35,7 @@ import androidx.compose.ui.unit.sp
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import com.lucide.data.LocalChatStore
+import com.lucide.ui.screens.AppLockScreen
 import com.lucide.ui.screens.ChatListScreen
 import com.lucide.ui.screens.ChatScreen
 import com.lucide.ui.screens.OnboardingScreen
@@ -123,6 +124,7 @@ class MainActivity : ComponentActivity() {
                     }
                 }
                 when {
+                    state.appLocked -> AppLockScreen(onVerifyPin = viewModel::unlockWithPin)
                     !state.initialized -> LoadingScreen()
                     state.onboardingVisible -> OnboardingScreen(
                         core = state.core,
@@ -164,6 +166,9 @@ class MainActivity : ComponentActivity() {
                         notificationPreviewEnabled = state.notificationPreviewEnabled,
                         onToggleNotifications = viewModel::setNotificationsEnabled,
                         onToggleNotificationPreview = viewModel::setNotificationPreviewEnabled,
+                        appLockEnabled = state.appLockEnabled,
+                        onEnableAppLock = viewModel::enableAppLock,
+                        onDisableAppLock = viewModel::disableAppLock,
                         displayName = state.displayName,
                         onSaveDisplayName = viewModel::updateDisplayName,
                         serviceNodes = state.serviceNodes,
@@ -226,6 +231,12 @@ class MainActivity : ComponentActivity() {
                                 peerLastSeenMs = chat.accountId?.lowercase()?.let { state.lastSeenPeers[it] },
                                 peerTyping = chat.accountId?.lowercase()?.let { it in state.typingPeers } == true,
                                 onTypingChanged = { text -> viewModel.onComposerTextChanged(chat.id, text) },
+                                forwardTargets = state.chats.filter { target ->
+                                    target.kind != com.lucide.data.ChatKind.CHANNEL ||
+                                        target.ownerId.isNullOrBlank() ||
+                                        target.ownerId.equals(ownSenderId, ignoreCase = true)
+                                },
+                                onForwardMessage = viewModel::forwardMessage,
                             )
                         } else {
                             LaunchedEffect(state.activeChatId) { viewModel.closeChat() }
@@ -245,6 +256,9 @@ class MainActivity : ComponentActivity() {
                         onOpenSettings = viewModel::openSettings,
                         onRetryCore = viewModel::retryCore,
                         onOpenChat = viewModel::openChat,
+                        onToggleChatPin = viewModel::toggleChatPin,
+                        onToggleChatMute = viewModel::toggleChatMute,
+                        onMarkChatRead = viewModel::markChatRead,
                     )
                 }
             }
