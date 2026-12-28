@@ -8,6 +8,7 @@ import com.lucide.bridge.AppLockStore
 import com.lucide.bridge.HardwareKeyStore
 import com.lucide.bridge.MessageNotifier
 import com.lucide.bridge.P2PForegroundService
+import com.lucide.bridge.PinVerifyResult
 import com.lucide.data.Chat
 import com.lucide.data.ChatFolder
 import com.lucide.data.ChatKind
@@ -38,6 +39,7 @@ import uniffi.lucide_core.TopicInvite
 import uniffi.lucide_core.TransportMode
 import uniffi.lucide_core.generateMnemonic
 import uniffi.lucide_core.validateMnemonic
+import java.io.File
 import java.util.UUID
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
@@ -163,9 +165,6 @@ class AppViewModel(private val application: Application) : ViewModel() {
     private var node: LucideNode? = null
 
     @Volatile
-    private var currentMnemonic: String? = null
-
-    @Volatile
     private var closed: Boolean = false
 
     @Volatile
@@ -257,7 +256,6 @@ class AppViewModel(private val application: Application) : ViewModel() {
 
     private suspend fun startCore(mnemonic: String, mode: TransportMode? = null) {
         val transportMode = mode ?: _uiState.value.transportMode
-        currentMnemonic = mnemonic
         _uiState.update { it.copy(core = CoreStatus.Loading) }
         val result: CoreStatus = withContext(Dispatchers.IO) {
             runCatching {
@@ -305,7 +303,7 @@ class AppViewModel(private val application: Application) : ViewModel() {
         if (result is CoreStatus.Ready) {
             val accountScope = result.accountId.take(16)
             currentAccountScope = accountScope
-            val loaded = withContext(Dispatchers.IO) {
+            val (loaded, expiredAtBoot) = withContext(Dispatchers.IO) {
                 val raw = runCatching {
                     store.load(
                         decrypt = { ciphertext -> decryptLocalData(ciphertext) },
@@ -314,7 +312,7 @@ class AppViewModel(private val application: Application) : ViewModel() {
                     )
                 }.getOrElse { LocalState() }
                 val now = System.currentTimeMillis()
-                val cleanedMessages = LocalChatStore.purgeExpiredMessages(raw.messages, now)
+                val (expiredMessages, cleanedMessages) = raw.messages.partition { it.isExpired(now) }
                 val mergedChats = LocalChatStore.ensureSavedChat(raw.chats, result.accountId)
                 val refreshedChats = LocalChatStore.refreshChatPreviews(mergedChats, cleanedMessages)
                 val snapshot = LocalState(
@@ -330,8 +328,12 @@ class AppViewModel(private val application: Application) : ViewModel() {
                         store.save(snapshot, { plaintext -> encryptLocalData(plaintext) }, accountScope)
                     }
                 }
-                snapshot
+                snapshot to expiredMessages
             }
+            if (expiredAtBoot.isNotEmpty()) {
+                cleanupAttachmentFiles(expiredAtBoot, loaded.messages)
+            }
+            pruneStaleBlobs()
             _uiState.update { state ->
                 val firstBoot = !state.initialized
                 val onboardingSeen = loaded.onboardingSeen || state.onboardingSeen
@@ -791,7 +793,21 @@ class AppViewModel(private val application: Application) : ViewModel() {
         }
     }
 
-    /** Faz 8.1: 6 haneli gizlilik PIN'ini dogrular ve kilidi acar. */
+    /** Faz 9: Kalan PIN kaba kuvvet bekleme suresini milisaniye olarak dondurur. */
+    fun pinLockoutRemainingMs(): Long = AppLockStore.getLockoutRemainingMs(application)
+
+    /** Faz 9: 6 haneli gizlilik PIN'ini arka planda (PBKDF2) dogrular ve kilidi acar. */
+    suspend fun unlockWithPinAsync(pin: String): PinVerifyResult {
+        val result = withContext(Dispatchers.Default) {
+            AppLockStore.verifyPinWithLockout(application, pin)
+        }
+        if (result.success) {
+            _uiState.update { it.copy(appLocked = false) }
+        }
+        return result
+    }
+
+    /** Faz 8.1: 6 haneli gizlilik PIN'ini dogrular ve kilidi acar (gecis yardimcisi). */
     fun unlockWithPin(pin: String): Boolean {
         val ok = AppLockStore.verifyPin(application, pin)
         if (ok) {
@@ -800,14 +816,33 @@ class AppViewModel(private val application: Application) : ViewModel() {
         return ok
     }
 
-    /** Faz 8.1: 6 haneli gizlilik PIN'ini kaydeder ve kilit korumasini acar. */
+    /** Faz 8.1 / 9: 6 haneli gizlilik PIN'ini arka planda kaydeder ve kilit korumasini acar. */
     fun enableAppLock(pin: String) {
         if (pin.length != 6 || !pin.all { it.isDigit() }) return
-        AppLockStore.setPin(application, pin)
-        _uiState.update { it.copy(appLockEnabled = true, appLocked = false) }
+        scope.launch {
+            withContext(Dispatchers.Default) {
+                AppLockStore.setPin(application, pin)
+            }
+            _uiState.update { it.copy(appLockEnabled = true, appLocked = false) }
+        }
     }
 
-    /** Faz 8.1: Gizlilik PIN kilidini kaldirir. */
+    /** Faz 9: Mevcut PIN dogrulandiktan sonra gizlilik kilidini arka planda kaldirir. */
+    suspend fun disableAppLockWithPin(currentPin: String): PinVerifyResult {
+        val result = withContext(Dispatchers.Default) {
+            val verified = AppLockStore.verifyPinWithLockout(application, currentPin)
+            if (verified.success) {
+                AppLockStore.clearPin(application)
+            }
+            verified
+        }
+        if (result.success) {
+            _uiState.update { it.copy(appLockEnabled = false, appLocked = false) }
+        }
+        return result
+    }
+
+    /** Faz 8.1: Gizlilik PIN kilidini kaldirir (gecis yardimcisi). */
     fun disableAppLock() {
         AppLockStore.clearPin(application)
         _uiState.update { it.copy(appLockEnabled = false, appLocked = false) }
@@ -891,20 +926,21 @@ class AppViewModel(private val application: Application) : ViewModel() {
     /** Faz 8.2: Bir sohbetteki tum yerel mesaj gecmisini temizler. */
     fun clearChatHistory(chatId: String) {
         val current = _uiState.value
-        val remaining = current.messages.filterNot { it.chatId == chatId }
+        val (removed, remaining) = current.messages.partition { it.chatId == chatId }
         val refreshed = LocalChatStore.refreshChatPreviews(current.chats, remaining).map {
             if (it.id == chatId) it.copy(unreadCount = 0) else it
         }
         MessageNotifier.cancelForChat(application, chatId)
         _uiState.update { it.copy(messages = remaining, chats = refreshed) }
         persistCurrent()
+        cleanupAttachmentFiles(removed, remaining)
     }
 
     /** Faz 8.2: Kayitli Mesajlar disindaki bir sohbeti ve yerel gecmisini siler. */
     fun deleteChat(chatId: String) {
         if (chatId == LocalChatStore.SAVED_CHAT_ID) return
         val current = _uiState.value
-        val remainingMessages = current.messages.filterNot { it.chatId == chatId }
+        val (removed, remainingMessages) = current.messages.partition { it.chatId == chatId }
         val remainingChats = current.chats.filterNot { it.id == chatId }
         MessageNotifier.cancelForChat(application, chatId)
         _uiState.update {
@@ -915,6 +951,7 @@ class AppViewModel(private val application: Application) : ViewModel() {
             )
         }
         persistCurrent()
+        cleanupAttachmentFiles(removed, remainingMessages)
     }
 
     /** Faz 8.2: Mevcut sohbet/mesaj/engelli verisini db_key ile sifrelenmis .lucidebackup olarak disa aktarir. */
@@ -1088,7 +1125,7 @@ class AppViewModel(private val application: Application) : ViewModel() {
         settingsPrefs.edit().putString(KEY_TRANSPORT_MODE, mode.name).apply()
         _uiState.update { it.copy(transportMode = mode) }
         scope.launch {
-            val mnemonic = currentMnemonic ?: prepareIdentity()
+            val mnemonic = prepareIdentity()
             startCore(mnemonic, mode)
         }
     }
@@ -1096,7 +1133,7 @@ class AppViewModel(private val application: Application) : ViewModel() {
     fun retryCore() {
         if (_uiState.value.core is CoreStatus.Loading) return
         scope.launch {
-            val mnemonic = currentMnemonic ?: prepareIdentity()
+            val mnemonic = prepareIdentity()
             startCore(mnemonic)
         }
     }
@@ -2256,6 +2293,7 @@ class AppViewModel(private val application: Application) : ViewModel() {
         val chats = LocalChatStore.refreshChatPreviews(current.chats, messages)
         _uiState.update { it.copy(messages = messages, chats = chats) }
         persistCurrent()
+        cleanupAttachmentFiles(listOf(target), messages)
     }
 
     fun toggleReaction(messageId: String, rawEmoji: String) {
@@ -2342,6 +2380,7 @@ class AppViewModel(private val application: Application) : ViewModel() {
         val chats = LocalChatStore.refreshChatPreviews(current.chats, messages)
         _uiState.update { it.copy(messages = messages, chats = chats) }
         persistCurrent()
+        cleanupAttachmentFiles(listOf(target), messages)
 
         if (wire != null) {
             scope.launch(Dispatchers.IO) {
@@ -2355,11 +2394,52 @@ class AppViewModel(private val application: Application) : ViewModel() {
 
     fun purgeExpiredMessages() {
         val current = _uiState.value
-        val cleaned = LocalChatStore.purgeExpiredMessages(current.messages, System.currentTimeMillis())
-        if (cleaned.size == current.messages.size) return
+        val now = System.currentTimeMillis()
+        val (expired, cleaned) = current.messages.partition { it.isExpired(now) }
+        if (expired.isEmpty()) return
         val chats = LocalChatStore.refreshChatPreviews(current.chats, cleaned)
         _uiState.update { it.copy(messages = cleaned, chats = chats) }
         persistCurrent()
+        cleanupAttachmentFiles(expired, cleaned)
+    }
+
+    /** Silinen veya suresi dolan mesajlara ait `filesDir/media/` dosyalarini guvenlice temizler. */
+    private fun cleanupAttachmentFiles(removed: List<LocalMessage>, remaining: List<LocalMessage>) {
+        if (removed.isEmpty()) return
+        val pathsToConsider = removed.mapNotNull { it.attachmentPath?.takeIf(String::isNotBlank) }.toSet()
+        if (pathsToConsider.isEmpty()) return
+        val stillReferenced = remaining.mapNotNull { it.attachmentPath?.takeIf(String::isNotBlank) }.toSet()
+        val candidates = pathsToConsider - stillReferenced
+        if (candidates.isEmpty()) return
+        scope.launch(Dispatchers.IO) {
+            val mediaRoot = runCatching { File(application.filesDir, "media").canonicalFile }.getOrNull()
+                ?: return@launch
+            val mediaPrefix = mediaRoot.path + File.separator
+            candidates.forEach { rawPath ->
+                runCatching {
+                    val file = File(rawPath).canonicalFile
+                    if (file.path.startsWith(mediaPrefix) && file.isFile) {
+                        file.delete()
+                    }
+                }
+            }
+        }
+    }
+
+    /** 24 saatten eski sifreli `/lucide/blobs/1` onbellek dosyalarini temizler. */
+    private fun pruneStaleBlobs() {
+        scope.launch(Dispatchers.IO) {
+            val blobsDir = File(application.filesDir, "blobs")
+            if (!blobsDir.isDirectory) return@launch
+            val cutoff = System.currentTimeMillis() - BLOB_CACHE_TTL_MS
+            runCatching {
+                blobsDir.listFiles()?.forEach { file ->
+                    if (file.isFile && file.lastModified() < cutoff) {
+                        file.delete()
+                    }
+                }
+            }
+        }
     }
 
     private fun currentSenderId(): String =
@@ -2434,6 +2514,7 @@ class AppViewModel(private val application: Application) : ViewModel() {
         private const val KEY_TRANSPORT_MODE = "transport_mode"
         private const val KEY_SERVICE_NODES = "service_nodes"
         private const val KEY_REGISTERED_USERNAME = "registered_username"
+        private const val BLOB_CACHE_TTL_MS = 24L * 60L * 60L * 1000L
         private val ACCOUNT_ID_REGEX = Regex("^[0-9a-fA-F]{64}$")
     }
 }
