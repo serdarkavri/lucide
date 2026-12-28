@@ -807,15 +807,6 @@ class AppViewModel(private val application: Application) : ViewModel() {
         return result
     }
 
-    /** Faz 8.1: 6 haneli gizlilik PIN'ini dogrular ve kilidi acar (gecis yardimcisi). */
-    fun unlockWithPin(pin: String): Boolean {
-        val ok = AppLockStore.verifyPin(application, pin)
-        if (ok) {
-            _uiState.update { it.copy(appLocked = false) }
-        }
-        return ok
-    }
-
     /** Faz 8.1 / 9: 6 haneli gizlilik PIN'ini arka planda kaydeder ve kilit korumasini acar. */
     fun enableAppLock(pin: String) {
         if (pin.length != 6 || !pin.all { it.isDigit() }) return
@@ -840,12 +831,6 @@ class AppViewModel(private val application: Application) : ViewModel() {
             _uiState.update { it.copy(appLockEnabled = false, appLocked = false) }
         }
         return result
-    }
-
-    /** Faz 8.1: Gizlilik PIN kilidini kaldirir (gecis yardimcisi). */
-    fun disableAppLock() {
-        AppLockStore.clearPin(application)
-        _uiState.update { it.copy(appLockEnabled = false, appLocked = false) }
     }
 
     /** Faz 8.1: Sohbeti listenin ustune sabitler/kaldirir. */

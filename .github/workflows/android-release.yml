@@ -52,6 +52,7 @@ jobs:
         uses: dtolnay/rust-toolchain@stable
         with:
           targets: aarch64-linux-android
+          components: clippy
 
       - name: Rust cache
         uses: Swatinem/rust-cache@v2
@@ -86,6 +87,7 @@ jobs:
       - name: Test and build Rust core for Android
         working-directory: rust-core
         run: |
+          cargo clippy --locked --all-targets -- -D warnings
           cargo test --locked
           cargo ndk -t arm64-v8a -o ../app/src/main/jniLibs build --release
           test -f ../app/src/main/jniLibs/arm64-v8a/liblucide_core.so

@@ -1257,7 +1257,7 @@ fn compute_safety_number(
     let mut bytes = [0u8; 60];
     hasher.finalize_xof().fill(&mut bytes);
     let mut groups = Vec::with_capacity(12);
-    for chunk in bytes.chunks_exact(5) {
+    for chunk in bytes.as_chunks::<5>().0 {
         let value = ((chunk[0] as u64) << 32)
             | ((chunk[1] as u64) << 24)
             | ((chunk[2] as u64) << 16)
