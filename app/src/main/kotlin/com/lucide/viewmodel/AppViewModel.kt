@@ -17,6 +17,7 @@ import com.lucide.data.LocalState
 import com.lucide.data.MessageStatus
 import com.lucide.ui.theme.LucideExpressiveAccent
 import com.lucide.ui.theme.LucideUiStyle
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -38,6 +39,8 @@ import uniffi.lucide_core.TransportMode
 import uniffi.lucide_core.generateMnemonic
 import uniffi.lucide_core.validateMnemonic
 import java.util.UUID
+import java.util.concurrent.Executors
+import java.util.concurrent.TimeUnit
 
 /** Rust cekirdeginin gercek durumu. */
 sealed interface CoreStatus {
@@ -152,6 +155,9 @@ class AppViewModel(private val application: Application) : ViewModel() {
     private val dataDir: String = application.filesDir.absolutePath
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private val nodeLock = Any()
+    private val persistExecutor = Executors.newSingleThreadExecutor { runnable ->
+        Thread(runnable, "lucide-persist").apply { isDaemon = true }
+    }
 
     @Volatile
     private var node: LucideNode? = null
@@ -958,7 +964,9 @@ class AppViewModel(private val application: Application) : ViewModel() {
                 val existingChatIds = current.chats.map { it.id }.toSet()
                 val newChats = imported.chats.filter { it.id !in existingChatIds }
                 addedChats = newChats.size
-                val mergedChats = LocalChatStore.ensureSavedMessagesChat(current.chats + newChats)
+                val ownAccountId = (current.core as? CoreStatus.Ready)?.accountId
+                    ?: LocalChatStore.LOCAL_SENDER_ID
+                val mergedChats = LocalChatStore.ensureSavedChat(current.chats + newChats, ownAccountId)
                 val existingMsgIds = current.messages.map { it.id }.toSet()
                 val newMsgs = imported.messages.filter { it.id !in existingMsgIds }
                 addedMessages = newMsgs.size
@@ -1388,13 +1396,11 @@ class AppViewModel(private val application: Application) : ViewModel() {
             messages = _uiState.value.messages,
             displayName = _uiState.value.displayName.ifBlank { null },
             peerNames = _uiState.value.peerNames,
+            blockedPeers = _uiState.value.blockedPeers,
         )
+        val saveOutcome = enqueuePersist(snapshot, accountScope)
         scope.launch {
-            val savedOk = withContext(Dispatchers.IO) {
-                runCatching {
-                    store.save(snapshot, { plaintext -> encryptLocalData(plaintext) }, accountScope)
-                }.isSuccess
-            }
+            val savedOk = saveOutcome.await()
             if (!savedOk) {
                 _uiState.update { state ->
                     state.copy(
@@ -2359,7 +2365,28 @@ class AppViewModel(private val application: Application) : ViewModel() {
     private fun currentSenderId(): String =
         (_uiState.value.core as? CoreStatus.Ready)?.accountId ?: LocalChatStore.LOCAL_SENDER_ID
 
-    /** Mesaj islemlerinde arka planda kalici yazma: UI thread bloklanmadan sifreli dosyaya islenir. */
+    /** Sifreli durum yazimlarini tek is parcaciginda FIFO sirasina sokar (eski snapshot yeniyi ezemez). */
+    private fun enqueuePersist(snapshot: LocalState, accountScope: String?): CompletableDeferred<Boolean> {
+        val outcome = CompletableDeferred<Boolean>()
+        if (closed || persistExecutor.isShutdown) {
+            outcome.complete(false)
+            return outcome
+        }
+        val submitted = runCatching {
+            persistExecutor.execute {
+                val ok = runCatching {
+                    store.save(snapshot, { plaintext -> encryptLocalData(plaintext) }, accountScope)
+                }.isSuccess
+                outcome.complete(ok)
+            }
+        }.isSuccess
+        if (!submitted) {
+            outcome.complete(false)
+        }
+        return outcome
+    }
+
+    /** Mesaj islemlerinde arka planda sirali kalici yazma: UI thread bloklanmadan sifreli dosyaya islenir. */
     private fun persistCurrent() {
         val current = _uiState.value
         val accountScope = currentAccountScope
@@ -2371,11 +2398,7 @@ class AppViewModel(private val application: Application) : ViewModel() {
             peerNames = current.peerNames,
             blockedPeers = current.blockedPeers,
         )
-        scope.launch(Dispatchers.IO) {
-            runCatching {
-                store.save(snapshot, { plaintext -> encryptLocalData(plaintext) }, accountScope)
-            }
-        }
+        enqueuePersist(snapshot, accountScope)
     }
 
     private fun closeNode() {
@@ -2391,6 +2414,8 @@ class AppViewModel(private val application: Application) : ViewModel() {
 
     override fun onCleared() {
         closed = true
+        persistExecutor.shutdown()
+        runCatching { persistExecutor.awaitTermination(250, TimeUnit.MILLISECONDS) }
         P2PForegroundService.setNetworkChangeListener(null)
         closeNode()
         runCatching { P2PForegroundService.stop(application) }
