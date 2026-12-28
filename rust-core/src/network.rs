@@ -21,15 +21,10 @@
 //!   `P2PForegroundService` burayı tetikler).
 
 use std::collections::{HashMap, HashSet, VecDeque};
-use std::fs;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
-
-use chacha20poly1305::aead::{Aead, KeyInit};
-use chacha20poly1305::{ChaCha20Poly1305, Nonce};
-use zeroize::Zeroizing;
 
 use bytes::Bytes;
 use futures_lite::StreamExt;
@@ -42,11 +37,21 @@ use iroh_gossip::{Event as GossipEvent, Gossip, GossipReceiver, GossipSender, To
 use tokio::task::JoinSet;
 
 use crate::e2ee::{
-    E2eeManager, EncryptedMessage, GroupDecryptError, GroupE2eeInfo, GroupEncryptedMessage,
+    E2eeManager, GroupDecryptError, GroupE2eeInfo, GroupEncryptedMessage,
     InnerDmPayload, InnerGroupPayload, PreKeyBundle,
 };
 use crate::ffi::CoreError;
+mod blobs;
+mod codec;
 mod service_client;
+
+use blobs::BlobProtocolHandler;
+pub(crate) use codec::parse_topic_invite;
+use codec::{
+    decode_payload, pad_payload, parse_endpoint_id, percent_encode, sanitize_display_name,
+    sanitize_reaction_emoji, short_diagnostic, unix_ms, EnvelopeV1, Payload, MAX_FRAME,
+    MAX_PAYLOAD, WIRE_VERSION,
+};
 use crate::identity::{hex_decode, hex_encode};
 
 /// ALPN for 1-1 direct messaging (frozen in `docs/PROTOCOL.md`).
@@ -55,20 +60,8 @@ pub(crate) const DM_ALPN: &[u8] = b"/lucide/dm/1";
 pub(crate) const GOSSIP_ALPN: &[u8] = b"/lucide/gossip/1";
 /// ALPN for BLAKE3 content-addressed encrypted media & voice-note transfers (Faz 5.2b).
 pub(crate) const BLOBS_ALPN: &[u8] = b"/lucide/blobs/1";
-/// Maximum encrypted media/file attachment size (16 MiB).
-const MAX_BLOB_SIZE: usize = 16 * 1024 * 1024;
 /// Timeout for end-to-end encrypted blob upload + peer pull + DeliveryAck.
 pub(crate) const BLOB_TIMEOUT: Duration = Duration::from_secs(60);
-/// Wire format version implemented by this module.
-const WIRE_VERSION: u8 = 1;
-/// Fixed padding buckets in bytes (`docs/PROTOCOL.md` §3).
-const PADDING_BUCKETS: [usize; 3] = [1024, 4096, 16384];
-/// Largest bucket + header slack + 64 B Ed25519 signature.
-const MAX_FRAME: usize = 16_384 + 512 + 64;
-/// Ed25519 signature length in bytes.
-const SIGNATURE_LEN: usize = 64;
-/// Largest accepted plaintext payload before padding.
-const MAX_PAYLOAD: usize = 16_384;
 /// Timeout for the whole send + DeliveryAck round trip.
 pub(crate) const SEND_TIMEOUT: Duration = Duration::from_secs(20);
 /// Timeout for live peer profile preview lookup when adding a contact.
@@ -175,58 +168,6 @@ pub enum ChatEvent {
 #[uniffi::export(callback_interface)]
 pub trait ChatEventListener: Send + Sync + 'static {
     fn on_event(&self, event: ChatEvent);
-}
-
-/// Postcard wire zarfları (imza hariç; imza bu yapının serileştirilmiş
-/// baytlarının üzerine eklenir).
-#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
-struct EnvelopeV1 {
-    version: u8,
-    msg_id: [u8; 16],
-    sender_id: [u8; 32],
-    recipient_id: [u8; 32],
-    timestamp_ms: u64,
-    ttl_sec: u32,
-    padded_payload: Vec<u8>,
-}
-
-/// Zarf yükü (Faz 4.1: QUIC TLS şifrelemesi içinde; E2EE Faz 4.2'de eklenir).
-#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
-enum Payload {
-    Text {
-        body: String,
-        reply_to: Option<[u8; 16]>,
-    },
-    DeliveryAck {
-        target_msg_id: [u8; 16],
-    },
-    ReadReceipt {
-        target_msg_id: [u8; 16],
-    },
-    /// Geriye dönük uyumlu profilli metin yükü (Ed25519 imzalı zarf içinde taşınır).
-    TextWithProfile {
-        body: String,
-        reply_to: Option<[u8; 16]>,
-        sender_name: Option<String>,
-    },
-    /// Kişi eklerken karşı cihazın imzalı görünen adını canlı sorgular.
-    ProfileRequest,
-    /// `ProfileRequest` yanıtı: karşı cihazın mevcut görünen adı.
-    ProfileResponse {
-        display_name: Option<String>,
-    },
-    /// Faz 4.2: Eşin X25519 + ML-KEM-768 açık anahtar paketini canlı ister.
-    PreKeyRequest,
-    /// Faz 4.2: `PreKeyRequest` yanıtı (Ed25519 imzalı zarf içinde taşınır).
-    PreKeyBundle(PreKeyBundle),
-    /// Faz 4.2: PQ-Hibrit + Double Ratchet ile uçtan uca şifrelenmiş 1-1 DM çerçevesi.
-    EncryptedDm(EncryptedMessage),
-    /// Faz 5.2c: Sender Keys ile uçtan uca şifrelenmiş grup mesajı (`/lucide/gossip/1`).
-    GroupEncrypted(GroupEncryptedMessage),
-    /// Faz 5.2c: Eksik veya yenilenmiş Sender Key isteği (`/lucide/gossip/1`).
-    SenderKeyRequest { key_id: Option<u32> },
-    /// Oturum senkronu bozulduğunda (örn. eş yeniden kurulduğunda) yeni PQ-Hibrit el sıkışma ister.
-    SessionReset,
 }
 
 /// Grup/Kanal daveti (Faz 5.1): `lucide-topic://...` kodunun çözümlenmiş hali.
@@ -539,247 +480,6 @@ impl LucideTransport {
             delivered: true,
         });
         Ok(msg_id_hex)
-    }
-
-    /// Faz 5.2b: Dosyayı ChaCha20-Poly1305 ile şifreleyip BLAKE3 adresiyle kaydeder,
-    /// anahtarı PQ-Hibrit DM içinden gönderir ve alıcının `/lucide/blobs/1` çekimini + ACK'ini bekler.
-    #[allow(clippy::too_many_arguments)]
-    pub(crate) async fn send_blob(
-        self: &Arc<Self>,
-        peer_id: &str,
-        file_path: &str,
-        file_name: String,
-        mime: String,
-        duration_ms: u32,
-        waveform: Vec<u8>,
-        caption: String,
-        reply_to: Option<[u8; 16]>,
-        ttl_sec: u32,
-    ) -> Result<String, CoreError> {
-        let peer = parse_endpoint_id(peer_id)?;
-        self.send_blob_to(
-            EndpointAddr::new(peer),
-            peer,
-            file_path,
-            file_name,
-            mime,
-            duration_ms,
-            waveform,
-            caption,
-            reply_to,
-            ttl_sec,
-        )
-        .await
-    }
-
-    #[allow(clippy::too_many_arguments)]
-    async fn send_blob_to(
-        self: &Arc<Self>,
-        addr: EndpointAddr,
-        peer: EndpointId,
-        file_path: &str,
-        file_name: String,
-        mime: String,
-        duration_ms: u32,
-        waveform: Vec<u8>,
-        caption: String,
-        reply_to: Option<[u8; 16]>,
-        ttl_sec: u32,
-    ) -> Result<String, CoreError> {
-        if self.closed.load(Ordering::Acquire) {
-            return Err(CoreError::Network("transport is closed".to_string()));
-        }
-        if peer == self.endpoint.id() {
-            return Err(CoreError::Network(
-                "cannot send media to your own account id".to_string(),
-            ));
-        }
-        let plaintext = Zeroizing::new(
-            fs::read(file_path)
-                .map_err(|error| CoreError::InvalidConfig(format!("cannot read file: {error}")))?,
-        );
-        if plaintext.is_empty() {
-            return Err(CoreError::InvalidConfig("file is empty".to_string()));
-        }
-        if plaintext.len() > MAX_BLOB_SIZE {
-            return Err(CoreError::InvalidConfig(format!(
-                "file exceeds maximum size of {} MB",
-                MAX_BLOB_SIZE / (1024 * 1024)
-            )));
-        }
-        let size_bytes = plaintext.len() as u64;
-        let mut blob_key = Zeroizing::new([0u8; 32]);
-        let mut blob_nonce = [0u8; 12];
-        getrandom::fill(blob_key.as_mut())
-            .map_err(|error| CoreError::Crypto(format!("blob key rng failed: {error}")))?;
-        getrandom::fill(&mut blob_nonce)
-            .map_err(|error| CoreError::Crypto(format!("blob nonce rng failed: {error}")))?;
-        let cipher = ChaCha20Poly1305::new_from_slice(&blob_key[..])
-            .map_err(|_| CoreError::Crypto("blob cipher init failed".to_string()))?;
-        let ciphertext = cipher
-            .encrypt(&Nonce::from(blob_nonce), plaintext.as_slice())
-            .map_err(|_| CoreError::Crypto("blob encryption failed".to_string()))?;
-        let blob_hash = *blake3::hash(&ciphertext).as_bytes();
-        self.store_encrypted_blob(&blob_hash, &ciphertext)?;
-
-        let peer_bytes = *peer.as_bytes();
-        let conn = self.endpoint.connect(addr, DM_ALPN).await.map_err(|error| {
-            CoreError::Network(format!("peer unreachable: {error}"))
-        })?;
-        self.ensure_conn_task(&conn, peer);
-
-        if !self.e2ee.has_session(&peer_bytes) {
-            let bundle = self.fetch_prekey_bundle_on_conn(&conn, peer).await?;
-            self.e2ee.ensure_outbound_session(peer_bytes, bundle)?;
-        }
-
-        let msg_id: [u8; 16] = uuid::Uuid::now_v7().into_bytes();
-        let sender_name = self
-            .display_name
-            .lock()
-            .expect("display_name lock poisoned")
-            .clone();
-        let safe_name = sanitize_file_name(&file_name);
-        let safe_mime = if mime.trim().is_empty() {
-            "application/octet-stream".to_string()
-        } else {
-            mime.trim().chars().take(128).collect()
-        };
-        let safe_waveform: Vec<u8> = waveform.into_iter().take(48).collect();
-        let inner = InnerDmPayload::Attachment {
-            blob_hash,
-            blob_key: *blob_key,
-            blob_nonce,
-            size_bytes,
-            mime: safe_mime,
-            file_name: safe_name,
-            duration_ms,
-            waveform: safe_waveform,
-            caption: caption.chars().take(2000).collect(),
-            reply_to,
-            sender_name,
-        };
-        self.send_encrypted_dm_with_ack(&conn, peer, msg_id, ttl_sec, &inner, None)
-            .await?;
-        let msg_id_hex = hex_encode(&msg_id);
-        self.emit(ChatEvent::AckReceived {
-            msg_id: msg_id_hex.clone(),
-            delivered: true,
-        });
-        Ok(msg_id_hex)
-    }
-
-    fn store_encrypted_blob(&self, hash: &[u8; 32], ciphertext: &[u8]) -> Result<(), CoreError> {
-        if let Some(dir) = &self.data_dir {
-            let blobs_dir = dir.join("blobs");
-            fs::create_dir_all(&blobs_dir)
-                .map_err(|error| CoreError::Network(format!("blob dir error: {error}")))?;
-            let path = blobs_dir.join(format!("{}.bin", hex_encode(hash)));
-            let tmp = blobs_dir.join(format!("{}.bin.tmp", hex_encode(hash)));
-            fs::write(&tmp, ciphertext)
-                .map_err(|error| CoreError::Network(format!("blob write error: {error}")))?;
-            fs::rename(&tmp, &path)
-                .map_err(|error| CoreError::Network(format!("blob rename error: {error}")))?;
-        } else {
-            self.ephemeral_blobs
-                .lock()
-                .expect("blobs lock poisoned")
-                .insert(*hash, ciphertext.to_vec());
-        }
-        Ok(())
-    }
-
-    fn load_encrypted_blob(&self, hash: &[u8; 32]) -> Option<Vec<u8>> {
-        if let Some(dir) = &self.data_dir {
-            let path = dir.join("blobs").join(format!("{}.bin", hex_encode(hash)));
-            fs::read(path).ok()
-        } else {
-            self.ephemeral_blobs
-                .lock()
-                .expect("blobs lock poisoned")
-                .get(hash)
-                .cloned()
-        }
-    }
-
-    async fn fetch_and_decrypt_blob(
-        self: &Arc<Self>,
-        remote: EndpointId,
-        msg_id: &[u8; 16],
-        blob_hash: &[u8; 32],
-        blob_key: &[u8; 32],
-        blob_nonce: &[u8; 12],
-        file_name: &str,
-    ) -> Result<String, CoreError> {
-        let conn = self
-            .endpoint
-            .connect(EndpointAddr::new(remote), BLOBS_ALPN)
-            .await
-            .map_err(|error| CoreError::Network(format!("blob connect failed: {error}")))?;
-        let (mut send, mut recv) = conn
-            .open_bi()
-            .await
-            .map_err(|error| CoreError::Network(format!("blob stream failed: {error}")))?;
-        send.write_all(blob_hash)
-            .await
-            .map_err(|error| CoreError::Network(format!("blob request failed: {error}")))?;
-        send.finish()
-            .map_err(|error| CoreError::Network(format!("blob req finish failed: {error}")))?;
-
-        let mut len_buf = [0u8; 4];
-        recv.read_exact(&mut len_buf)
-            .await
-            .map_err(|error| CoreError::Network(format!("blob header read failed: {error}")))?;
-        let expected_len = u32::from_be_bytes(len_buf) as usize;
-        if expected_len == 0 || expected_len > MAX_BLOB_SIZE + 64 {
-            return Err(CoreError::Network("invalid blob length".to_string()));
-        }
-        let ciphertext = recv
-            .read_to_end(MAX_BLOB_SIZE + 64)
-            .await
-            .map_err(|error| CoreError::Network(format!("blob download failed: {error}")))?;
-        if ciphertext.len() != expected_len {
-            return Err(CoreError::Network("truncated blob payload".to_string()));
-        }
-        if blake3::hash(&ciphertext).as_bytes() != blob_hash {
-            return Err(CoreError::Crypto("BLAKE3 blob integrity check failed".to_string()));
-        }
-        let cipher = ChaCha20Poly1305::new_from_slice(blob_key)
-            .map_err(|_| CoreError::Crypto("blob decrypt cipher init failed".to_string()))?;
-        let plaintext = Zeroizing::new(
-            cipher
-                .decrypt(&Nonce::from(*blob_nonce), ciphertext.as_slice())
-                .map_err(|_| CoreError::Crypto("blob decryption authentication failed".to_string()))?,
-        );
-        let media_dir = self
-            .data_dir
-            .as_ref()
-            .map(|d| d.join("media"))
-            .unwrap_or_else(|| std::env::temp_dir().join("lucide_media"));
-        fs::create_dir_all(&media_dir)
-            .map_err(|error| CoreError::Network(format!("media dir error: {error}")))?;
-        let out_name = format!("{}_{}", hex_encode(msg_id), sanitize_file_name(file_name));
-        let out_path = media_dir.join(out_name);
-        fs::write(&out_path, plaintext.as_slice())
-            .map_err(|error| CoreError::Network(format!("media write error: {error}")))?;
-        Ok(out_path.to_string_lossy().to_string())
-    }
-
-    async fn handle_blob_stream(self: Arc<Self>, mut send: SendStream, mut recv: RecvStream) {
-        let mut hash = [0u8; 32];
-        if recv.read_exact(&mut hash).await.is_err() {
-            return;
-        }
-        let Some(ciphertext) = self.load_encrypted_blob(&hash) else {
-            let _ = send.write_all(&0u32.to_be_bytes()).await;
-            let _ = send.finish();
-            return;
-        };
-        let len = ciphertext.len() as u32;
-        if send.write_all(&len.to_be_bytes()).await.is_ok() {
-            let _ = send.write_all(&ciphertext).await;
-        }
-        let _ = send.finish();
     }
 
     /// Alıcı mesajı ekranda gördüğünde göndericiye `ReadReceipt` yollar.
@@ -2373,54 +2073,6 @@ impl LucideTransport {
         self.spawn(async move { me.handle_conn(conn, peer).await });
     }
 
-    /// İmzalı çerçeveyi üretir: `postcard(envelope) || Ed25519 imza`.
-    fn seal_frame(&self, envelope: &EnvelopeV1) -> Result<Vec<u8>, CoreError> {
-        let mut frame = postcard::to_allocvec(envelope)
-            .map_err(|error| CoreError::Network(format!("envelope encode failed: {error}")))?;
-        let signature = self.signer.sign(&frame);
-        frame.extend_from_slice(&signature.to_bytes());
-        Ok(frame)
-    }
-
-    /// Çerçeveyi doğrular: sürüm, alıcı, gönderici imzası.
-    fn verify_frame(&self, frame: &[u8]) -> Result<EnvelopeV1, CoreError> {
-        self.verify_frame_for(frame, *self.endpoint.id().as_bytes())
-    }
-
-    /// Topic yayın çerçevesini doğrular: alıcı alanı topic kimliği olmalıdır.
-    fn verify_topic_frame(&self, frame: &[u8], topic_id: &[u8; 32]) -> Result<EnvelopeV1, CoreError> {
-        self.verify_frame_for(frame, *topic_id)
-    }
-
-    /// Ortak çerçeve doğrulaması: boyut, wire sürümü, beklenen alıcı, Ed25519 imza.
-    fn verify_frame_for(&self, frame: &[u8], expected_recipient: [u8; 32]) -> Result<EnvelopeV1, CoreError> {
-        if frame.len() <= SIGNATURE_LEN || frame.len() > MAX_FRAME {
-            return Err(CoreError::Network("invalid frame size".to_string()));
-        }
-        let (body, signature_bytes) = frame.split_at(frame.len() - SIGNATURE_LEN);
-        let signature_bytes: &[u8; SIGNATURE_LEN] = signature_bytes
-            .try_into()
-            .map_err(|_| CoreError::Network("invalid signature size".to_string()))?;
-        let signature = iroh::Signature::from_bytes(signature_bytes);
-        let envelope: EnvelopeV1 = postcard::from_bytes(body)
-            .map_err(|_| CoreError::Network("envelope decode failed".to_string()))?;
-        if envelope.version != WIRE_VERSION {
-            return Err(CoreError::Network(format!(
-                "unsupported wire version {}",
-                envelope.version
-            )));
-        }
-        if envelope.recipient_id != expected_recipient {
-            return Err(CoreError::Network("wrong recipient".to_string()));
-        }
-        let sender = PublicKey::from_bytes(&envelope.sender_id)
-            .map_err(|error| CoreError::Network(format!("invalid sender id: {error}")))?;
-        sender
-            .verify(body, &signature)
-            .map_err(|_| CoreError::Network("invalid signature".to_string()))?;
-        Ok(envelope)
-    }
-
     fn spawn(&self, future: impl std::future::Future<Output = ()> + Send + 'static) {
         let mut tasks = self.tasks.lock().expect("tasks lock poisoned");
         while tasks.try_join_next().is_some() {}
@@ -2454,215 +2106,6 @@ impl ProtocolHandler for DmProtocolHandler {
         transport.spawn(async move { task.handle_conn(connection, remote).await });
         Ok(())
     }
-}
-
-/// Görünen adı temizler (`@` önekini atar, kontrol karakterlerini siler, en fazla 24 karakter).
-/// Faz 5.2b: `/lucide/blobs/1` QUIC protokol işleyicisi (BLAKE3 şifreli blob sunumu).
-struct BlobProtocolHandler(Arc<LucideTransport>);
-
-impl std::fmt::Debug for BlobProtocolHandler {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str("BlobProtocolHandler")
-    }
-}
-
-impl ProtocolHandler for BlobProtocolHandler {
-    async fn accept(&self, connection: Connection) -> Result<(), AcceptError> {
-        let transport = self.0.clone();
-        self.0.spawn(async move {
-            while let Ok((send, recv)) = connection.accept_bi().await {
-                let me = transport.clone();
-                transport.spawn(async move { me.handle_blob_stream(send, recv).await });
-            }
-        });
-        Ok(())
-    }
-}
-
-fn sanitize_file_name(raw: &str) -> String {
-    let cleaned: String = raw
-        .trim()
-        .chars()
-        .map(|c| {
-            if c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_') {
-                c
-            } else {
-                '_'
-            }
-        })
-        .take(64)
-        .collect();
-    let cleaned = cleaned.trim_matches('.');
-    if cleaned.is_empty() {
-        "file.bin".to_string()
-    } else {
-        cleaned.to_string()
-    }
-}
-
-fn sanitize_reaction_emoji(raw: &str) -> Option<String> {
-    let trimmed = raw.trim();
-    if trimmed.is_empty() || trimmed.len() > 32 {
-        return None;
-    }
-    Some(trimmed.to_string())
-}
-
-fn sanitize_display_name(raw: Option<String>) -> Option<String> {
-    let raw = raw?;
-    let trimmed = raw.trim().trim_start_matches('@').trim();
-    let cleaned: String = trimmed
-        .chars()
-        .filter(|ch| !ch.is_control())
-        .take(24)
-        .collect();
-    let cleaned = cleaned.trim().to_string();
-    if cleaned.is_empty() {
-        None
-    } else {
-        Some(cleaned)
-    }
-}
-
-/// 64 hex Account ID'yi `iroh` eş kimliğine çevirir.
-fn parse_endpoint_id(peer_id: &str) -> Result<EndpointId, CoreError> {
-    let bytes = hex_decode::<32>(peer_id.trim()).ok_or_else(|| {
-        CoreError::Network(format!("invalid account id: {peer_id}"))
-    })?;
-    PublicKey::from_bytes(&bytes)
-        .map_err(|error| CoreError::Network(format!("invalid account id: {error}")))
-}
-
-/// Yükü en yakın sabit kovaya (1024 / 4096 / 16384 B) sıfırlarla doldurur.
-fn pad_payload(payload: &[u8]) -> Result<Vec<u8>, CoreError> {
-    let bucket = PADDING_BUCKETS
-        .iter()
-        .copied()
-        .find(|bucket| payload.len() <= *bucket)
-        .ok_or_else(|| CoreError::Network("payload exceeds maximum size".to_string()))?;
-    let mut padded = Vec::with_capacity(bucket);
-    padded.extend_from_slice(payload);
-    padded.resize(bucket, 0);
-    Ok(padded)
-}
-
-/// Doldurulmuş zarf yükünü açar (sonundaki sıfır dolgu kabul edilir).
-fn decode_payload(envelope: &EnvelopeV1) -> Result<Payload, CoreError> {
-    let padded_len = envelope.padded_payload.len();
-    if !PADDING_BUCKETS.contains(&padded_len) {
-        return Err(CoreError::Network("invalid padding bucket".to_string()));
-    }
-    let (payload, _remainder) =
-        postcard::take_from_bytes::<Payload>(&envelope.padded_payload)
-            .map_err(|_| CoreError::Network("payload decode failed".to_string()))?;
-    Ok(payload)
-}
-
-/// UTC milisaniye.
-fn unix_ms() -> u64 {
-    std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|duration| duration.as_millis() as u64)
-        .unwrap_or(0)
-}
-
-/// Tek satırlık UI gösterimi için tanı metnini kısaltır (UTF-8 güvenli).
-fn short_diagnostic(error: &str) -> String {
-    let error = error.replace('\n', " ").trim().to_string();
-    match error.char_indices().nth(120) {
-        Some((index, _)) => format!("{}…", &error[..index]),
-        None => error,
-    }
-}
-
-/// `lucide-topic://<topic_hex>?peer=<owner>&kind=group|channel&name=<url_encoded>`
-/// davet kodunu doğrular ve çözümler (Faz 5.1).
-pub(crate) fn parse_topic_invite(code: &str) -> Result<TopicInvite, CoreError> {
-    let invalid = || CoreError::InvalidConfig("invalid topic invite code".to_string());
-    let rest = code.trim().strip_prefix("lucide-topic://").ok_or_else(invalid)?;
-    let (topic_id_hex, query) = rest.split_once('?').ok_or_else(invalid)?;
-    let topic_id = hex_decode::<32>(topic_id_hex).ok_or_else(invalid)?;
-
-    let mut peer: Option<&str> = None;
-    let mut kind: Option<&str> = None;
-    let mut name: Option<&str> = None;
-    for pair in query.split('&') {
-        let (key, value) = pair.split_once('=').ok_or_else(invalid)?;
-        match key {
-            "peer" => peer = Some(value),
-            "kind" => kind = Some(value),
-            "name" => name = Some(value),
-            _ => {}
-        }
-    }
-    let owner_bytes = hex_decode::<32>(peer.ok_or_else(invalid)?).ok_or_else(invalid)?;
-    PublicKey::from_bytes(&owner_bytes).map_err(|_| invalid())?;
-    let is_channel = match kind.ok_or_else(invalid)? {
-        "channel" => true,
-        "group" => false,
-        _ => return Err(invalid()),
-    };
-    let name = percent_decode(name.ok_or_else(invalid)?)?;
-    if name.is_empty() {
-        return Err(invalid());
-    }
-
-    Ok(TopicInvite {
-        topic_id: hex_encode(&topic_id),
-        invite_code: code.trim().to_string(),
-        owner_id: hex_encode(&owner_bytes),
-        is_channel,
-        name,
-    })
-}
-
-/// RFC 3986 unreserved karakterleri dışındaki baytları `%XX` olarak kodlar.
-fn percent_encode(input: &str) -> String {
-    let mut out = String::with_capacity(input.len());
-    for byte in input.as_bytes() {
-        match byte {
-            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'.' | b'_' | b'~' => {
-                out.push(*byte as char)
-            }
-            _ => out.push_str(&format!("%{byte:02X}")),
-        }
-    }
-    out
-}
-
-/// `%XX` (ve form uyumluluğu için `+`) kodlarını UTF-8 metne çözer.
-fn percent_decode(input: &str) -> Result<String, CoreError> {
-    let bytes = input.as_bytes();
-    let mut out = Vec::with_capacity(bytes.len());
-    let mut index = 0;
-    while index < bytes.len() {
-        match bytes[index] {
-            b'%' => {
-                if index + 2 >= bytes.len() {
-                    return Err(CoreError::InvalidConfig(
-                        "invalid percent-encoding in invite name".to_string(),
-                    ));
-                }
-                let hex = &input[index + 1..index + 3];
-                let byte = u8::from_str_radix(hex, 16).map_err(|_| {
-                    CoreError::InvalidConfig("invalid percent-encoding in invite name".to_string())
-                })?;
-                out.push(byte);
-                index += 3;
-            }
-            b'+' => {
-                out.push(b' ');
-                index += 1;
-            }
-            byte => {
-                out.push(byte);
-                index += 1;
-            }
-        }
-    }
-    String::from_utf8(out).map_err(|_| {
-        CoreError::InvalidConfig("invite name is not valid UTF-8".to_string())
-    })
 }
 
 #[cfg(test)]
