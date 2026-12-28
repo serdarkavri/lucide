@@ -12,8 +12,9 @@
 //! - Aktif oturumlar ve doğrulanmış eş anahtarları `db_key` ile ChaCha20-Poly1305 şifrelenerek
 //!   `data_dir/e2ee_state_<scope>.enc` dosyasına atomik yazılır.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::fs;
+use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
@@ -34,6 +35,10 @@ use crate::identity::IdentityMaterial;
 const HYBRID_KDF_CONTEXT: &str = "lucide-pq-v1";
 /// SAS Güvenlik Numarası bağlamı.
 const SAFETY_NUMBER_CONTEXT: &str = "lucide-safety-number-v1";
+/// Tüketilmiş PQ-Hibrit el sıkışma kimliği bağlamı (replay/rollback koruması).
+const INIT_ID_KDF_CONTEXT: &str = "lucide-pq-init-id-v1";
+/// Kalıcı olarak saklanan azami tüketilmiş PQ el sıkışma kimliği sayısı.
+const MAX_CONSUMED_INITS: usize = 512;
 /// Sıra dışı gelen paketler için tek oturumda saklanan azami atlanmış mesaj anahtarı.
 const MAX_SKIP: usize = 64;
 /// Yerel şifreli durum dosyası nonce uzunluğu.
@@ -413,7 +418,9 @@ impl RatchetSession {
             return Ok(());
         };
         if until < self.recv_count {
-            return Ok(());
+            return Err(CoreError::Crypto(
+                "replayed ratchet message number".to_string(),
+            ));
         }
         let gap = (until - self.recv_count) as usize;
         if gap > MAX_SKIP {
@@ -464,11 +471,19 @@ impl RatchetSession {
     }
 }
 
+/// Eski sürüm (v1) diske yazılan E2EE deposu (geriye uyumlu yükseltme için).
+#[derive(Default, Deserialize)]
+struct PersistedE2eeStateV1 {
+    sessions: HashMap<[u8; 32], RatchetSession>,
+    peer_bundles: HashMap<[u8; 32], PreKeyBundle>,
+}
+
 /// Disk üzerinde `db_key` ile şifrelenip saklanan E2EE oturum ve eş anahtar deposu.
 #[derive(Default, Serialize, Deserialize)]
 struct PersistedE2eeState {
     sessions: HashMap<[u8; 32], RatchetSession>,
     peer_bundles: HashMap<[u8; 32], PreKeyBundle>,
+    consumed_inits: Vec<[u8; 32]>,
 }
 
 /// Düğüm başına tek PQ-Hibrit + Double Ratchet E2EE yöneticisi.
@@ -481,6 +496,7 @@ pub(crate) struct E2eeManager {
     db_key: Zeroizing<[u8; 32]>,
     state_path: Option<PathBuf>,
     state: Mutex<PersistedE2eeState>,
+    unadopted_inits: Mutex<VecDeque<([u8; 32], u32)>>,
     group_state_path: Option<PathBuf>,
     group_state: Mutex<PersistedGroupE2eeState>,
 }
@@ -513,7 +529,7 @@ impl E2eeManager {
             });
 
         let initial_state = match &state_path {
-            Some(path) => load_encrypted_blob(path, &identity.db_key).unwrap_or_default(),
+            Some(path) => load_e2ee_state(path, &identity.db_key).unwrap_or_default(),
             None => PersistedE2eeState::default(),
         };
         let initial_group_state = match &group_state_path {
@@ -530,6 +546,7 @@ impl E2eeManager {
             db_key: identity.db_key.clone(),
             state_path,
             state: Mutex::new(initial_state),
+            unadopted_inits: Mutex::new(VecDeque::new()),
             group_state_path,
             group_state: Mutex::new(initial_group_state),
         })
@@ -557,7 +574,7 @@ impl E2eeManager {
     pub(crate) fn reset_session(&self, peer_id: &[u8; 32]) {
         let mut guard = self.state.lock().expect("e2ee lock poisoned");
         if guard.sessions.remove(peer_id).is_some() {
-            self.persist_locked(&guard);
+            let _ = self.persist_locked(&guard);
         }
     }
 
@@ -569,8 +586,18 @@ impl E2eeManager {
     ) -> Result<(), CoreError> {
         validate_mlkem768_ek(&bundle.mlkem768_ek)?;
         let mut guard = self.state.lock().expect("e2ee lock poisoned");
-        guard.peer_bundles.insert(peer_id, bundle);
-        self.persist_locked(&guard);
+        let prev_bundle = guard.peer_bundles.insert(peer_id, bundle);
+        if let Err(err) = self.persist_locked(&guard) {
+            match prev_bundle {
+                Some(old) => {
+                    guard.peer_bundles.insert(peer_id, old);
+                }
+                None => {
+                    guard.peer_bundles.remove(&peer_id);
+                }
+            }
+            return Err(err);
+        }
         Ok(())
     }
 
@@ -582,9 +609,19 @@ impl E2eeManager {
     ) -> Result<(), CoreError> {
         let ek = validate_mlkem768_ek(&bundle.mlkem768_ek)?;
         let mut guard = self.state.lock().expect("e2ee lock poisoned");
-        guard.peer_bundles.insert(peer_id, bundle.clone());
+        let prev_bundle = guard.peer_bundles.insert(peer_id, bundle.clone());
         if guard.sessions.contains_key(&peer_id) {
-            self.persist_locked(&guard);
+            if let Err(err) = self.persist_locked(&guard) {
+                match prev_bundle {
+                    Some(old) => {
+                        guard.peer_bundles.insert(peer_id, old);
+                    }
+                    None => {
+                        guard.peer_bundles.remove(&peer_id);
+                    }
+                }
+                return Err(err);
+            }
             return Ok(());
         }
 
@@ -604,7 +641,18 @@ impl E2eeManager {
         };
         let session = RatchetSession::init_initiator(&hybrid_secret, bundle.x25519_pk, init)?;
         guard.sessions.insert(peer_id, session);
-        self.persist_locked(&guard);
+        if let Err(err) = self.persist_locked(&guard) {
+            guard.sessions.remove(&peer_id);
+            match prev_bundle {
+                Some(old) => {
+                    guard.peer_bundles.insert(peer_id, old);
+                }
+                None => {
+                    guard.peer_bundles.remove(&peer_id);
+                }
+            }
+            return Err(err);
+        }
         Ok(())
     }
 
@@ -619,12 +667,18 @@ impl E2eeManager {
                 .map_err(|error| CoreError::Crypto(format!("inner payload encode failed: {error}")))?,
         );
         let mut guard = self.state.lock().expect("e2ee lock poisoned");
-        let session = guard
+        let prev = guard
             .sessions
-            .get_mut(peer_id)
+            .get(peer_id)
+            .cloned()
             .ok_or_else(|| CoreError::Crypto("no active E2EE session for peer".to_string()))?;
-        let encrypted = session.encrypt(&self.my_id, peer_id, plain.as_slice())?;
-        self.persist_locked(&guard);
+        let mut candidate = prev.clone();
+        let encrypted = candidate.encrypt(&self.my_id, peer_id, plain.as_slice())?;
+        guard.sessions.insert(*peer_id, candidate);
+        if let Err(err) = self.persist_locked(&guard) {
+            guard.sessions.insert(*peer_id, prev);
+            return Err(err);
+        }
         Ok(encrypted)
     }
 
@@ -638,12 +692,15 @@ impl E2eeManager {
         let mut guard = self.state.lock().expect("e2ee lock poisoned");
 
         // Önce mevcut oturumla çözmeyi dene (özellikle yanıt gelmiş oturumlarda).
-        if let Some(existing) = guard.sessions.get(peer_id) {
+        if let Some(existing) = guard.sessions.get(peer_id).cloned() {
             let mut candidate = existing.clone();
             if let Ok(plain) = candidate.decrypt(peer_id, &self.my_id, msg) {
                 if let Ok(decoded) = postcard::from_bytes::<InnerDmPayload>(plain.as_slice()) {
                     guard.sessions.insert(*peer_id, candidate);
-                    self.persist_locked(&guard);
+                    if let Err(err) = self.persist_locked(&guard) {
+                        guard.sessions.insert(*peer_id, existing);
+                        return Err(err);
+                    }
                     return Ok(decoded);
                 }
             }
@@ -653,6 +710,10 @@ impl E2eeManager {
         let init = msg.init.as_ref().ok_or_else(|| {
             CoreError::Crypto("E2EE session missing and no PQ handshake init attached".to_string())
         })?;
+        let init_id = handshake_init_id(peer_id, init);
+        if guard.consumed_inits.contains(&init_id) {
+            return Err(CoreError::Crypto("replayed PQ handshake init".to_string()));
+        }
         validate_mlkem768_ek(&init.sender_mlkem768_ek)?;
         let ct = Ciphertext::<MlKem768>::try_from(init.mlkem768_ct.as_slice())
             .map_err(|_| CoreError::Crypto("invalid ML-KEM-768 ciphertext length".to_string()))?;
@@ -670,13 +731,6 @@ impl E2eeManager {
         let decoded = postcard::from_bytes::<InnerDmPayload>(plain.as_slice())
             .map_err(|error| CoreError::Crypto(format!("inner payload decode failed: {error}")))?;
 
-        guard.peer_bundles.insert(
-            *peer_id,
-            PreKeyBundle {
-                x25519_pk: init.sender_x25519_id_pk,
-                mlkem768_ek: init.sender_mlkem768_ek.clone(),
-            },
-        );
         // Eş zamanlı başlatma durumunda deterministik kural:
         // - Mevcut oturum yoksa veya daha önce yanıt almışsa (eş cihazını sıfırlayıp yeni PQ oturumu
         //   başlatmıştır) yeni yanıtlayıcı oturumunu benimse.
@@ -686,10 +740,68 @@ impl E2eeManager {
             None => true,
             Some(cur) => cur.has_received_reply || peer_id < &self.my_id,
         };
-        if adopt {
-            guard.sessions.insert(*peer_id, responder);
+        if !adopt {
+            let mut unadopted = self
+                .unadopted_inits
+                .lock()
+                .expect("unadopted_inits lock poisoned");
+            if unadopted.contains(&(init_id, msg.msg_num)) {
+                return Err(CoreError::Crypto(
+                    "replayed unadopted PQ handshake init".to_string(),
+                ));
+            }
+            if unadopted.len() >= MAX_CONSUMED_INITS {
+                unadopted.pop_front();
+            }
+            unadopted.push_back((init_id, msg.msg_num));
         }
-        self.persist_locked(&guard);
+
+        let prev_bundle = guard.peer_bundles.insert(
+            *peer_id,
+            PreKeyBundle {
+                x25519_pk: init.sender_x25519_id_pk,
+                mlkem768_ek: init.sender_mlkem768_ek.clone(),
+            },
+        );
+        let prev_session = if adopt {
+            guard.sessions.insert(*peer_id, responder)
+        } else {
+            None
+        };
+        let prev_consumed = if adopt {
+            let snapshot = guard.consumed_inits.clone();
+            if guard.consumed_inits.len() >= MAX_CONSUMED_INITS {
+                guard.consumed_inits.remove(0);
+            }
+            guard.consumed_inits.push(init_id);
+            Some(snapshot)
+        } else {
+            None
+        };
+        if let Err(err) = self.persist_locked(&guard) {
+            if let Some(old_consumed) = prev_consumed {
+                guard.consumed_inits = old_consumed;
+            }
+            if adopt {
+                match prev_session {
+                    Some(old) => {
+                        guard.sessions.insert(*peer_id, old);
+                    }
+                    None => {
+                        guard.sessions.remove(peer_id);
+                    }
+                }
+            }
+            match prev_bundle {
+                Some(old) => {
+                    guard.peer_bundles.insert(*peer_id, old);
+                }
+                None => {
+                    guard.peer_bundles.remove(peer_id);
+                }
+            }
+            return Err(err);
+        }
         Ok(decoded)
     }
 
@@ -719,19 +831,19 @@ impl E2eeManager {
         }
     }
 
-    /// Şifreli E2EE durumunu atomik olarak diske yazar (temp + rename).
-    fn persist_locked(&self, state: &PersistedE2eeState) {
+    /// Şifreli E2EE durumunu atomik olarak diske yazar (temp + fsync + rename).
+    fn persist_locked(&self, state: &PersistedE2eeState) -> Result<(), CoreError> {
         let Some(path) = &self.state_path else {
-            return;
+            return Ok(());
         };
-        save_encrypted_blob(path, &self.db_key, state);
+        save_encrypted_blob(path, &self.db_key, state)
     }
 
-    fn persist_group_locked(&self, state: &PersistedGroupE2eeState) {
+    fn persist_group_locked(&self, state: &PersistedGroupE2eeState) -> Result<(), CoreError> {
         let Some(path) = &self.group_state_path else {
-            return;
+            return Ok(());
         };
-        save_encrypted_blob(path, &self.db_key, state);
+        save_encrypted_blob(path, &self.db_key, state)
     }
 
     /// Faz 5.2c: Belirtilen grup için yerel Gönderici Anahtarını döndürür veya oluşturur.
@@ -756,7 +868,10 @@ impl E2eeManager {
             iteration: created.iteration,
         };
         guard.outgoing.insert(topic_id, created);
-        self.persist_group_locked(&guard);
+        if let Err(err) = self.persist_group_locked(&guard) {
+            guard.outgoing.remove(&topic_id);
+            return Err(err);
+        }
         Ok(snapshot)
     }
 
@@ -766,7 +881,8 @@ impl E2eeManager {
         topic_id: [u8; 32],
     ) -> Result<SenderKeySnapshot, CoreError> {
         let mut guard = self.group_state.lock().expect("group e2ee lock poisoned");
-        let prev_id = guard.outgoing.get(&topic_id).map(|s| s.key_id).unwrap_or(0);
+        let prev = guard.outgoing.get(&topic_id).cloned();
+        let prev_id = prev.as_ref().map(|s| s.key_id).unwrap_or(0);
         let created = new_sender_key_state(prev_id)?;
         let snapshot = SenderKeySnapshot {
             topic_id,
@@ -775,7 +891,17 @@ impl E2eeManager {
             iteration: created.iteration,
         };
         guard.outgoing.insert(topic_id, created);
-        self.persist_group_locked(&guard);
+        if let Err(err) = self.persist_group_locked(&guard) {
+            match prev {
+                Some(old) => {
+                    guard.outgoing.insert(topic_id, old);
+                }
+                None => {
+                    guard.outgoing.remove(&topic_id);
+                }
+            }
+            return Err(err);
+        }
         Ok(snapshot)
     }
 
@@ -793,7 +919,8 @@ impl E2eeManager {
         }
         let mut guard = self.group_state.lock().expect("group e2ee lock poisoned");
         let map_key = (topic_id, sender_id);
-        if let Some(existing) = guard.incoming.get(&map_key) {
+        let prev = guard.incoming.get(&map_key).cloned();
+        if let Some(existing) = &prev {
             if existing.key_id == key_id && existing.iteration >= iteration {
                 // Aynı dönemde geriye sarmayı reddet (tekrar saldırısını ve atlanmış anahtar kaybını önler).
                 return Ok(());
@@ -808,7 +935,17 @@ impl E2eeManager {
                 skipped: Vec::new(),
             },
         );
-        self.persist_group_locked(&guard);
+        if let Err(err) = self.persist_group_locked(&guard) {
+            match prev {
+                Some(old) => {
+                    guard.incoming.insert(map_key, old);
+                }
+                None => {
+                    guard.incoming.remove(&map_key);
+                }
+            }
+            return Err(err);
+        }
         Ok(())
     }
 
@@ -819,21 +956,18 @@ impl E2eeManager {
         inner: &InnerGroupPayload,
     ) -> Result<GroupEncryptedMessage, CoreError> {
         let mut guard = self.group_state.lock().expect("group e2ee lock poisoned");
-        if !guard.outgoing.contains_key(&topic_id) {
-            let created = new_sender_key_state(0)?;
-            guard.outgoing.insert(topic_id, created);
-        }
-        let state = guard
-            .outgoing
-            .get_mut(&topic_id)
-            .expect("outgoing sender key exists");
-        let iteration = state.iteration;
-        let key_id = state.key_id;
+        let prev = guard.outgoing.get(&topic_id).cloned();
+        let mut working = match &prev {
+            Some(existing) => existing.clone(),
+            None => new_sender_key_state(0)?,
+        };
+        let iteration = working.iteration;
+        let key_id = working.key_id;
         let next_iter = iteration
             .checked_add(1)
             .ok_or_else(|| CoreError::Crypto("sender key iteration overflow; rotate key".to_string()))?;
         let (msg_key, nonce, next_chain) =
-            derive_sender_key_step(&state.chain_key, &topic_id, &self.my_id, key_id, iteration);
+            derive_sender_key_step(&working.chain_key, &topic_id, &self.my_id, key_id, iteration);
         let msg_key = Zeroizing::new(msg_key);
         let aad = group_aad(&topic_id, &self.my_id, key_id, iteration);
         let plaintext = Zeroizing::new(
@@ -851,10 +985,21 @@ impl E2eeManager {
                 },
             )
             .map_err(|_| CoreError::Crypto("group encrypt failed".to_string()))?;
-        state.chain_key.zeroize();
-        state.chain_key = next_chain;
-        state.iteration = next_iter;
-        self.persist_group_locked(&guard);
+        working.chain_key.zeroize();
+        working.chain_key = next_chain;
+        working.iteration = next_iter;
+        guard.outgoing.insert(topic_id, working);
+        if let Err(err) = self.persist_group_locked(&guard) {
+            match prev {
+                Some(old) => {
+                    guard.outgoing.insert(topic_id, old);
+                }
+                None => {
+                    guard.outgoing.remove(&topic_id);
+                }
+            }
+            return Err(err);
+        }
         Ok(GroupEncryptedMessage {
             key_id,
             iteration,
@@ -871,7 +1016,7 @@ impl E2eeManager {
     ) -> Result<InnerGroupPayload, GroupDecryptError> {
         let mut guard = self.group_state.lock().expect("group e2ee lock poisoned");
         let map_key = (topic_id, sender_id);
-        let Some(existing) = guard.incoming.get(&map_key) else {
+        let Some(existing) = guard.incoming.get(&map_key).cloned() else {
             return Err(GroupDecryptError::MissingSenderKey);
         };
         if existing.key_id != msg.key_id {
@@ -889,7 +1034,10 @@ impl E2eeManager {
             let inner = decrypt_group_aead(&msg_key, &nonce, &aad, &msg.ciphertext)
                 .map_err(GroupDecryptError::Failed)?;
             guard.incoming.insert(map_key, working);
-            self.persist_group_locked(&guard);
+            if let Err(err) = self.persist_group_locked(&guard) {
+                guard.incoming.insert(map_key, existing);
+                return Err(GroupDecryptError::Failed(err));
+            }
             return Ok(inner);
         }
 
@@ -935,7 +1083,10 @@ impl E2eeManager {
         working.chain_key = next_chain;
         working.iteration = msg.iteration.saturating_add(1);
         guard.incoming.insert(map_key, working);
-        self.persist_group_locked(&guard);
+        if let Err(err) = self.persist_group_locked(&guard) {
+            guard.incoming.insert(map_key, existing);
+            return Err(GroupDecryptError::Failed(err));
+        }
         Ok(inner)
     }
 
@@ -1146,21 +1297,52 @@ fn encrypt_state_bytes(db_key: &[u8; 32], plaintext: &[u8]) -> Result<Vec<u8>, C
     Ok(out)
 }
 
-fn save_encrypted_blob<T: Serialize>(path: &Path, db_key: &[u8; 32], value: &T) {
-    let Ok(raw) = postcard::to_allocvec(value) else {
-        return;
-    };
-    let raw = Zeroizing::new(raw);
-    let Ok(sealed) = encrypt_state_bytes(db_key, raw.as_slice()) else {
-        return;
-    };
+fn handshake_init_id(peer_id: &[u8; 32], init: &PqHandshakeInit) -> [u8; 32] {
+    let mut hasher = blake3::Hasher::new_derive_key(INIT_ID_KDF_CONTEXT);
+    hasher.update(peer_id);
+    hasher.update(&init.sender_x25519_id_pk);
+    hasher.update(&init.eph_x25519_pk);
+    hasher.update(&init.mlkem768_ct);
+    *hasher.finalize().as_bytes()
+}
+
+fn save_encrypted_blob<T: Serialize>(
+    path: &Path,
+    db_key: &[u8; 32],
+    value: &T,
+) -> Result<(), CoreError> {
+    let raw = Zeroizing::new(
+        postcard::to_allocvec(value)
+            .map_err(|error| CoreError::Crypto(format!("state encode failed: {error}")))?,
+    );
+    let sealed = encrypt_state_bytes(db_key, raw.as_slice())?;
     if let Some(parent) = path.parent() {
-        let _ = fs::create_dir_all(parent);
+        fs::create_dir_all(parent)
+            .map_err(|error| CoreError::Crypto(format!("state dir create failed: {error}")))?;
     }
     let tmp = path.with_extension("enc.tmp");
-    if fs::write(&tmp, &sealed).is_ok() {
-        let _ = fs::rename(&tmp, path);
+    let mut file = fs::File::create(&tmp)
+        .map_err(|error| CoreError::Crypto(format!("state temp create failed: {error}")))?;
+    file.write_all(&sealed)
+        .map_err(|error| CoreError::Crypto(format!("state write failed: {error}")))?;
+    file.sync_all()
+        .map_err(|error| CoreError::Crypto(format!("state fsync failed: {error}")))?;
+    drop(file);
+    fs::rename(&tmp, path)
+        .map_err(|error| CoreError::Crypto(format!("state rename failed: {error}")))?;
+    Ok(())
+}
+
+fn load_e2ee_state(path: &Path, db_key: &[u8; 32]) -> Result<PersistedE2eeState, CoreError> {
+    if let Ok(state) = load_encrypted_blob::<PersistedE2eeState>(path, db_key) {
+        return Ok(state);
     }
+    let v1: PersistedE2eeStateV1 = load_encrypted_blob(path, db_key)?;
+    Ok(PersistedE2eeState {
+        sessions: v1.sessions,
+        peer_bundles: v1.peer_bundles,
+        consumed_inits: Vec::new(),
+    })
 }
 
 fn load_encrypted_blob<T: serde::de::DeserializeOwned>(
@@ -1687,6 +1869,112 @@ mod tests {
         let snap2 = mgr2.get_or_create_sender_key(topic_id).expect("key2");
         assert_eq!(snap1.key_id, snap2.key_id);
         assert_eq!(snap2.iteration, 1);
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn replayed_pq_handshake_init_is_rejected_and_does_not_rollback_session() {
+        let (alice, alice_id, _) = test_manager(None);
+        let (bob, bob_id, _) = test_manager(None);
+
+        alice
+            .ensure_outbound_session(bob_id, bob.local_bundle())
+            .expect("init");
+        let m1 = alice
+            .encrypt_dm(
+                &bob_id,
+                &InnerDmPayload::Text {
+                    body: "m1".to_string(),
+                    reply_to: None,
+                    sender_name: None,
+                },
+            )
+            .expect("m1");
+        assert!(m1.init.is_some());
+        let _ = bob.decrypt_dm(&alice_id, &m1).expect("bob decrypt m1");
+
+        let r1 = bob
+            .encrypt_dm(
+                &alice_id,
+                &InnerDmPayload::Text {
+                    body: "r1".to_string(),
+                    reply_to: None,
+                    sender_name: None,
+                },
+            )
+            .expect("r1");
+        let _ = alice.decrypt_dm(&bob_id, &r1).expect("alice decrypt r1");
+
+        let m2 = alice
+            .encrypt_dm(
+                &bob_id,
+                &InnerDmPayload::Text {
+                    body: "m2".to_string(),
+                    reply_to: None,
+                    sender_name: None,
+                },
+            )
+            .expect("m2");
+        assert!(m2.init.is_none());
+        let _ = bob.decrypt_dm(&alice_id, &m2).expect("bob decrypt m2");
+
+        // Eski el sıkışma zarfı (m1) tekrar verilirse reddedilmeli ve oturumu geri sarmamalı.
+        assert!(matches!(
+            bob.decrypt_dm(&alice_id, &m1),
+            Err(CoreError::Crypto(_))
+        ));
+
+        // Canlı oturum bozulmadan devam etmeli.
+        let m3 = alice
+            .encrypt_dm(
+                &bob_id,
+                &InnerDmPayload::Text {
+                    body: "m3".to_string(),
+                    reply_to: None,
+                    sender_name: None,
+                },
+            )
+            .expect("m3");
+        match bob.decrypt_dm(&alice_id, &m3).expect("bob decrypt m3") {
+            InnerDmPayload::Text { body, .. } => assert_eq!(body, "m3"),
+            _ => panic!("expected text"),
+        }
+    }
+
+    #[test]
+    fn replayed_pq_handshake_init_remains_blocked_after_restart() {
+        let dir = std::env::temp_dir().join(format!(
+            "lucide_e2ee_replay_test_{}",
+            uuid::Uuid::now_v7()
+        ));
+        let dir_str = dir.to_string_lossy().to_string();
+
+        let (alice, alice_id, _) = test_manager(Some(&dir_str));
+        let (bob, bob_id, bob_mnemonic) = test_manager(Some(&dir_str));
+
+        alice
+            .ensure_outbound_session(bob_id, bob.local_bundle())
+            .expect("init");
+        let m1 = alice
+            .encrypt_dm(
+                &bob_id,
+                &InnerDmPayload::Text {
+                    body: "ilk-zarf".to_string(),
+                    reply_to: None,
+                    sender_name: None,
+                },
+            )
+            .expect("m1");
+        let _ = bob.decrypt_dm(&alice_id, &m1).expect("bob decrypt m1");
+        drop(bob);
+
+        let bob_mat = derive_identity_material(&bob_mnemonic).expect("bob mat");
+        let bob2 = E2eeManager::new(Some(&dir_str), &bob_mat).expect("reload bob");
+        assert!(matches!(
+            bob2.decrypt_dm(&alice_id, &m1),
+            Err(CoreError::Crypto(_))
+        ));
 
         let _ = fs::remove_dir_all(&dir);
     }
