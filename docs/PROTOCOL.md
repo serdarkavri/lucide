@@ -1,193 +1,106 @@
-# PROTOCOL.md — Lucide Yüksek Güvenlikli P2P Teknik Sözleşmesi (v0.6)
+# PROTOCOL.md — Lucide Yüksek Güvenlikli P2P Teknik Sözleşmesi (v0.8)
 
-Bu belge **Lucide** projesinin `rust-core` (`lucide_core`), `bridge` (Java) ve `app` (Kotlin/Compose) katmanları arasındaki **dondurulmuş kriptografi, taşıma ve FFI sözleşmesidir**. DeepSeek / OpenCode ile kod yazarken bu dosyadaki ALPN adları, kripto ilkeleri, veri yapıları ve UniFFI imzaları esas alınır; sözleşme güncellenmeden çağrı tarafı değiştirilmez.
+Bu belge **Lucide** projesinin `rust-core` (`lucide_core`), `bridge` (Java/Kotlin) ve `app` (Kotlin/Compose) katmanları arasındaki **güncel kriptografi, taşıma, servis düğümü ve FFI sözleşmesidir**. Kod ve protokol değişikliği yaparken bu dosyadaki ALPN adları, güvenlik sınırları ve UniFFI imzaları esas alınır.
 
 ---
 
 ## 1. Mimari Kararlar (ADR)
 
-### ADR-001: Taşıma Katmanı — `iroh` (`libp2p` yerine)
-Android mobil ağlar (CGNAT, Wi-Fi ↔ 4G/5G geçişi, pil kısıtları) için **`iroh`** temel taşıma katmanıdır:
-- Yerleşik QUIC + UDP hole punching + uçtan uca şifreli açık kaynak relay fallback.
-- Her düğüm doğrudan Ed25519 `EndpointId` ile TLS el sıkışmasında doğrulanır (telefon numarasız kimlik).
-- Tek QUIC bağlantısında ALPN ile DM (`/lucide/dm/1`), grup/kanal (`/lucide/gossip/1` — `iroh-gossip`) ve BLAKE3 medya (`/lucide/blobs/1` — `iroh-blobs`) çoklanır.
+### ADR-001: Taşıma Katmanı — `iroh` 1.7 + `iroh-gossip` 0.103
+Android mobil ağlar (CGNAT, Wi-Fi ↔ 4G/5G geçişi, pil kısıtları) için saf Rust **`iroh`** kullanılır (C/OpenSSL yok):
+- Yerleşik QUIC + UDP hole punching + uçtan uca şifreli relay fallback.
+- Her düğüm Ed25519 `EndpointId` ile TLS 1.3 el sıkışmasında doğrulanır (telefon numarasız kimlik: `EndpointId == Lucide Account ID`).
+- Tek `iroh::Endpoint` üzerinde `iroh::protocol::Router` ile ALPN çoklaması yapılır.
 
-### ADR-002: Denetlenmiş E2EE + Post-Kuantum Hibrit Koruma
-Kendi kripto protokolümüzü sıfırdan icat etmek yerine **bağımsız denetimden geçmiş saf Rust kütüphaneleri** + **NIST FIPS 203 Post-Kuantum (ML-KEM)** hibrit katmanı kullanılır:
-- **1-1 ve Grup E2EE Motoru:** **`vodozemac`** (bağımsız denetimden geçmiş saf Rust Olm Double Ratchet + Megolm oturum motoru; C/OpenSSL bağımlılığı olmadan `cargo-ndk` ile Android'e temiz derlenir). Büyük gruplar için `E2eeEngine` soyutlaması ileride **`openmls`** (IETF RFC 9420) geçişine açık tutulur.
-- **Post-Kuantum Hibrit Anahtar Anlaşması (PQ-Hybrid):** Klasik X25519 oturum başlangıcına **ML-KEM-768** (saf Rust `ml-kem`, NIST FIPS 203) ortak sırrı eklenir:
-  `HybridSharedSecret = BLAKE3_KDF("lucide-pq-v1", X25519_SS || MLKEM768_SS)`
-  Bu sayede *"bugün şifreli trafiği topla, yarın kuantum bilgisayarla çöz"* (Harvest Now, Decrypt Later) saldırıları engellenir.
-- **Sıfır Bellek İzi (`zeroize` + `secrecy`):** Tüm özel anahtarlar, BIP-39 kurtarma ifadeleri, ara KDF çıktıları ve çözülmüş düz metin tamponları `Zeroizing<T>` / `SecretBox<T>` içinde tutulur ve kapsamdan çıkarken RAM'den sıfırlanır.
+### ADR-002: Saf Rust Post-Kuantum Hibrit E2EE (`e2ee.rs`)
+- **1-1 E2EE Motoru (`X25519 + ML-KEM-768 + Double Ratchet`):** Saf Rust `x25519-dalek` 3.0, NIST FIPS 203 `ml-kem` 0.3 (`MlKem768`) ve `chacha20poly1305` 0.11 ile uygulanmış özel PQ-Hibrit Double Ratchet motoru.
+  - Oturum başlangıcı:
+    `HybridSharedSecret = BLAKE3_KDF("lucide-pq-v1", DH(IK_a, IK_b) || DH(EK_a, IK_b) || MLKEM768_SS || sorted(ID_a, ID_b))`
+  - Her mesaj tek kullanımlık ChaCha20-Poly1305 anahtarı ve 104 baytlık AAD (`sender_id || recipient_id || dh_pub || prev_chain_len || msg_num`) ile şifrelenir; karşılıklı yanıt turlarında X25519 DH Ratchet ilerler.
+  - **Tekrar / Geri Sarma Koruması:** Kalıcı `consumed_inits` (son `512` `PqHandshakeInit` kimliği) ve bellek-içi `unadopted_inits` eş zamanlı el sıkışma ve eski `m1` tekrarlarıyla canlı oturumların geri sarılmasını engeller. `skip_message_keys` içinde `until < recv_count` doğrudan reddedilir.
+  - **Düz Metin Downgrade Reddi:** `/lucide/dm/1` üzerinde `Payload::Text`, `Payload::TextWithProfile` ve `Payload::ReadReceipt` reddedilir; tüm 1-1 metin, okundu, medya üstverisi, tepki/düzenleme/silme ve yazıyor sinyalleri `Payload::EncryptedDm` içinde taşınır.
+  - **Dayanıklı Atomik Yazım:** `e2ee_state_<scope>.enc` ve `group_e2ee_state_<scope>.enc` dosyaları `temp -> write_all -> fsync (sync_all) -> rename` sırasıyla `db_key` ile şifreli yazılır; yazma hatasında bellek içi zincir durumu geri alınır (deterministik nonce tekrar riski önlenir). Eski `PersistedE2eeStateV1` dosyaları otomatik yükseltilir.
+- **Grup E2EE Motoru (Sender Keys):** Simetrik zincir (`lucide-sk-msg-v1` / `lucide-sk-chain-v1` / `lucide-sk-nonce-v1`) + 1-1 PQ-Hibrit DM üzerinden anahtar dağıtımı ve anahtar rotasyonu (`rotate_group_key`). İleride büyük gruplar için **`openmls`** (IETF RFC 9420) yükseltme yolu açıktır.
+- **Sıfır Bellek İzi (`zeroize`):** Kök seed, Ed25519/X25519/ML-KEM gizli anahtarları, `db_key`, ara KDF çıktıları ve `node_key.bin` üretim tamponu `Zeroizing<T>` ile sarılır; Kotlin tarafı düz metin mnemonic'i heap üzerinde önbelleklemez.
 
 ---
 
 ## 2. Kimlik, Anahtar Hiyerarşisi ve Cihaz Sertleştirme
 
-1. **Kök Sır (Root Seed):** Cihazda üretilen 12 (veya 24) kelimelik BIP-39 kurtarma ifadesi → `Zeroizing<[u8; 64]>` BIP-39 seed.
-2. **Donanım Koruması (`HardwareKeyStore.java`):** Android Keystore (`AES/GCM/NoPadding`, 256-bit, TEE/StrongBox varsa donanım destekli) ile kurtarma ifadesini ve yerel veritabanı anahtarını şifreli saklar. Düz metin seed asla `SharedPreferences` veya log'lara yazılmaz.
-3. **Deterministik Anahtar Türetimi (`BLAKE3 derive_key`):**
-   - `"lucide-identity-ed25519-v1"` → Ed25519 imza/kimlik anahtarı (`PublicKey` = 64 hex karakterlik **Lucide Account ID** ve `iroh::EndpointId`).
-   - `"lucide/v1/e2ee-x25519"` → `vodozemac` hesap anahtarı + tek kullanımlık PreKey'ler.
-   - `"lucide/v1/pq-mlkem768"` → ML-KEM-768 kapsülleme/çözme anahtar çifti.
-   - `"lucide-db-key-v1"` → 32 baytlık yerel şifreli depolama (ChaCha20-Poly1305) anahtarı (`db_key`).
-4. **MITM Koruması (Güvenlik Numarası / SAS):** İki cihazın `AccountId` + `ML-KEM` açık anahtar karması `BLAKE3` ile 12 haneli/QR **Güvenlik Numarası (`safety_number`)** üretir; yüksek riskli sohbetlerde karşılıklı doğrulama yapılır.
+1. **Kök Sır:** 12 (veya 24) kelimelik BIP-39 kurtarma ifadesi → `Zeroizing<[u8; 64]>` seed.
+2. **Donanım Koruması (`HardwareKeyStore.java`):** Android Keystore `AES/GCM/NoPadding` (256-bit) ile mnemonic şifreli saklanır.
+3. **BLAKE3 Anahtar Türetimi (`identity.rs`):**
+   - `"lucide-identity-ed25519-v1"` → Ed25519 kimlik / `iroh::SecretKey` (`Account ID` = 64 hex).
+   - `"lucide/v1/e2ee-x25519"` → 32 B X25519 kimlik anahtarı.
+   - `"lucide/v1/pq-mlkem768"` → 64 B ML-KEM-768 deterministik seed.
+   - `"lucide-db-key-v1"` → 32 B yerel ChaCha20-Poly1305 depolama/yedekleme anahtarı (`db_key`).
+4. **SAS Güvenlik Numarası:** `BLAKE3_KDF("lucide-safety-number-v1", sorted(ID, X25519, MLKEM))` → 60 haneli (`12 × 5`) simetrik doğrulama numarası.
 
 ---
 
-## 3. Taşıma Katmanı, IP Gizliliği ve ALPN Protokolleri
+## 3. ALPN Protokolleri ve Servis Düğümü Ağı
 
 | ALPN | Alt Sistem | Sorumluluk |
 | :--- | :--- | :--- |
-| `/lucide/dm/1` | QUIC Bi-Stream | 1-1 PQ-Hibrit + `vodozemac` E2EE zarflar, ACK, yazıyor bilgisi, süreli mesaj |
-| `/lucide/gossip/1` | `iroh-gossip` | Gruplar (üye imzalı yayın) ve Ed25519 imzalı P2P kanallar (yalnız owner yayın) |
-| `/lucide/blobs/1` | `iroh-blobs` (BLAKE3) | Şifreli fotoğraf, video, sesli not ve parçalı dosya transferi |
+| `/lucide/dm/1` | QUIC Bi-Stream | 1-1 PQ-Hibrit `EncryptedDm`, `DeliveryAck`, `PreKeyRequest/Bundle`, `ProfileRequest/Response`, `SessionReset` |
+| `/lucide/gossip/1` | `iroh-gossip` | Gruplar (Sender Keys E2EE) ve Ed25519 imzalı kanallar (yalnızca owner yayın) |
+| `/lucide/blobs/1` | QUIC Bi-Stream | BLAKE3 doğrulamalı, ChaCha20-Poly1305 şifreli fotoğraf/dosya/sesli not transferi (maks. `16 MiB`) |
+| `/lucide/names/1` | `lucide-node` | BLAKE3 PoW + Ed25519 imzalı benzersiz `@kullanıcıadı` kayıt/sorgu (`365 gün` yenilenebilir kira) |
+| `/lucide/mailbox/1` | `lucide-node` | Sıfır-bilgi çevrimdışı şifreli posta kutusu (`Deposit` + Ed25519 imzalı `Fetch`) |
+| `/lucide/sync/1` | `lucide-node` | Güvenilen `--peers` düğümleri arası anti-entropy `@kullanıcıadı` anlık görüntü eşitleme |
+| `/lucide/node-mesh/1` | `lucide-node` (`iroh-gossip`) | Düğümler arası gerçek zamanlı deterministik CRDT `@kullanıcıadı` çoğaltması |
 
-### IP Gizlilik Modları (`TransportMode`)
-- **`DirectP2p` (Hız Modu):** Doğrudan QUIC + UDP hole punching; gerektiğinde şifreli relay fallback.
-- **`RelayOnly` (Yüksek Gizlilik Modu):** Doğrudan UDP bağlantısı kapatılır; tüm trafik yalnızca şifreli (tercihen kullanıcının seçtiği self-hosted/topluluk) relay düğümleri üzerinden akar, karşı tarafa gerçek IP adresi gösterilmez.
-- **`OnionTor` (Yol Haritası — Faz 5+):** Saf Rust Tor istemcisi (`arti`) üzerinden soğan yönlendirmeli taşıma eklentisi için ayrılmış arayüz.
+### IP Gizlilik Modları (`TransportMode`) ve Trafik Doldurma
+- **`DirectP2p`:** Doğrudan QUIC + UDP hole punching; gerektiğinde şifreli relay fallback.
+- **`RelayOnly`:** `clear_ip_transports()` ile doğrudan UDP adayları kapatılır; tüm trafik şifreli relay üzerinden akar.
+- **Padding:** `postcard(Payload)` uzunluğu sabit kovalara doldurulur (`1024 B`, `4096 B`, `16384 B`). Azami çerçeve: `16384 + 512 + 64` B (`MAX_FRAME`).
 
-### Trafik Analizi Koruması (Sabit Blok Doldurma / Padding)
-Şifreleme öncesi her `Payload` bayt dizisi uzunluk önekiyle birlikte en yakın sabit kova boyutuna doldurulur (**1024 B**, **4096 B** veya **16384 B**). Böylece ağ dinleyicisi kısa/uzun mesaj ayrımı yapamaz.
+### Topluluk Servis Düğümü Güvenlik Sınırları (`service_node.rs`)
+- **İsim Kayıt Defteri (`/lucide/names/1` + `/lucide/node-mesh/1`):**
+  - `NAME_POW_DIFFICULTY_BITS = 16`, `NAME_LEASE_MS = 365 gün`, `MAX_NAME_RECORDS = 100_000`.
+  - Geriye/ileriye dönük tarih (backdate) ad gaspını önlemek için `NameRecord::verify` gelecek zaman damgasını, canlı `Register` ve gossip `NameUpsert` ise `NAME_CLOCK_SKEW_MS = 2 dk` dışındaki kayıtları reddeder.
+  - `/lucide/sync/1` anlık görüntü çekimi yalnızca operatörün `--peers` ile tanımladığı güvenilen eş düğümlerden tetiklenir.
+- **Posta Kutusu (`/lucide/mailbox/1`):**
+  - `MAILBOX_DEFAULT_TTL_MS = 14 gün`, `FETCH_SKEW_MS = 5 dk`, `MAX_MAILBOX_FRAME_BYTES = 64 KiB`.
+  - Kotalar: alıcı başına `256`, `(gönderici, alıcı)` başına `32`, global `4096` alıcı ve `64 MiB` toplam zarf boyutu. Bir gönderici başka bir göndericinin mesajını kuyruktan düşüremez.
+  - `StoredMailboxItem` şeması `sender_id` alanını içerir; eski v1 `lucide_service_store.bin` dosyaları açılışta otomatik yükseltilir.
+- **Anahtar Dosyası:** `node_key.bin` Unix sistemlerde `0600` izniyle oluşturulur ve `fsync` edilir.
 
 ---
 
-## 4. Çevrimdışı Teslimat (Outbox + Şifreli Mailbox)
-
-1. Gönderici her mesajı yerel şifreli `outbox` tablosuna yazar ve alıcıya doğrudan (veya `RelayOnly`) QUIC ile göndermeyi dener.
-2. Alıcı çevrimdışıysa, yalnızca şifreli ve doldurulmuş `Envelope` (düz metin veya gönderici kimliği açık değildir; yalnızca alıcı kör karması + TTL taşır) yerel kuyrukta bekler ve yapılandırılmışsa gönüllü şifreli mailbox düğümüne bırakılır.
-3. Alıcı çevrimiçi olduğunda (`P2PForegroundService` ağ değişimini tetiklediğinde) zarfları çeker, doğrular ve `DeliveryAck` döner.
-
----
-
-## 5. Wire Format (`v0.5` — `postcard` + Ed25519 İmza)
-
-Faz 4.1'de uygulanan gerçek çerçeve (`rust-core/src/network.rs`): yük, QUIC/TLS 1.3 taşıma
-şifrelemesi içinde taşınır; **1-1 E2EE (`vodozemac` + `ml-kem` PQ-Hybrid) Faz 4.2'de bu yükün
-yerine geçecektir**. Her çerçeve şu düzendedir:
+## 4. Wire Format (`v1` — `postcard` + Ed25519 İmza)
 
 ```text
 frame := postcard(EnvelopeV1) || Ed25519Signature(64 B)
 ```
 
-```rust
-pub struct EnvelopeV1 {
-    pub version: u8,               // 1 (wire v0.5)
-    pub msg_id: [u8; 16],          // UUIDv7 (zaman sıralı)
-    pub sender_id: [u8; 32],       // Ed25519 Public Key == iroh EndpointId == Account ID
-    pub recipient_id: [u8; 32],    // hedef Account ID
-    pub timestamp_ms: u64,         // UTC milisaniye
-    pub ttl_sec: u32,              // 0 = kalıcı, >0 = süreli mesaj
-    pub padded_payload: Vec<u8>,   // postcard(Payload) + sıfır dolgu -> 1024/4096/16384 B kova
-}
-
-pub enum Payload {
-    Text { body: String, reply_to: Option<[u8; 16]> },
-    DeliveryAck { target_msg_id: [u8; 16] },
-}
-```
-
-- **İmza:** `postcard(EnvelopeV1)` baytlarının tamamı göndericinin Ed25519 anahtarıyla
-  (`iroh::SecretKey::sign`, hesap anahtarının kendisi) imzalanır; alıcı `verify` ile doğrular
-  ve ayrıca `sender_id == bağlantının TLS-doğrulanmış eş kimliği` kontrolünü yapar.
-- **Kova doldurma:** `postcard(Payload)` uzunluğu en yakın 1024 / 4096 / 16384 B kovaya
-  sıfırlarla tamamlanır; ağ dinleyicisi kısa/uzun mesaj ayrımı yapamaz. 16384 B'yi aşan
-  yük reddedilir.
-- **DeliveryAck:** alıcı, mesajı aldığı **aynı bi-stream** üzerinden imzalı ve doldurulmuş
-  `DeliveryAck` döner; gönderici ack okuyana dek bekler ve `ChatEvent::AckReceived` üretir.
-- Kabul edilen azami çerçeve: `16384 + 512 + 64` bayt (`MAX_FRAME`).
+- `EnvelopeV1`: `{ version: u8 (1), msg_id: [u8; 16], sender_id: [u8; 32], recipient_id: [u8; 32], timestamp_ms: u64, ttl_sec: u32, padded_payload: Vec<u8> }`.
+- `InnerDmPayload`: `Text | ReadReceipt | Attachment | SenderKeyDistribution | Reaction | Edit | Delete | Typing`.
+- `InnerGroupPayload`: `Text | Reaction | Edit | Delete`.
+- Gossip davet kodu: `lucide-topic://<topic_hex>?peer=<owner_account_id>&kind=group|channel&name=<url_encoded>`.
 
 ---
 
-## 6. Rust ↔ Kotlin / Java FFI Sözleşmesi (`rust-core/src/ffi.rs` — `v0.5`)
+## 5. Rust ↔ Kotlin / Java UniFFI Sözleşmesi (`rust-core/src/ffi.rs`)
 
-Kotlin/Compose katmanı asla doğrudan `iroh`, `vodozemac` veya `ml-kem` türlerini görmez; yalnızca aşağıdaki UniFFI sözleşmesiyle konuşur:
-
-```rust
-pub enum TransportMode {
-    DirectP2p,   // Kotlin: DIRECT_P2P — QUIC + UDP hole punching + şifreli relay yedeği
-    RelayOnly,   // Kotlin: RELAY_ONLY — IP taşıyıcıları kapalı, yalnızca şifreli relay
-}
-
-pub struct NodeConfig {
-    pub data_dir: String,
-    pub mnemonic: String,             // HardwareKeyStore.java tarafından çözülen BIP-39 (Rust tarafında zeroize edilir)
-    pub transport_mode: TransportMode,
-    pub custom_relays: Vec<String>,
-}
-
-pub enum ChatEvent {
-    PeerStatusChanged { peer_id: String, online: bool },
-    MessageReceived { sender_id: String, msg_id: String, text: String, reply_to: Option<String>, timestamp_ms: u64, ttl_sec: u32 },
-    TopicMessageReceived { topic_id: String, msg_id: String, sender_id: String, body: String, reply_to: Option<String>, timestamp_ms: u64, ttl_sec: u32 },
-    AckReceived { msg_id: String, delivered: bool },
-    Error { message: String },
-}
-
-pub struct TopicInvite {
-    pub topic_id: String,     // 64 hex (32 bayt gossip TopicId)
-    pub invite_code: String,  // lucide-topic://<topic_hex>?peer=<owner_id>&kind=group|channel&name=<url_encoded>
-    pub owner_id: String,     // kanallarda tek meşru yayıncı
-    pub is_channel: bool,
-    pub name: String,
-}
-
-// UniFFI callback interface (Kotlin ChatEventListener uygular):
-// fn on_event(&self, event: ChatEvent)
-
-// Serbest UniFFI fonksiyonları:
-// generate_mnemonic() -> String
-// validate_mnemonic(phrase: String) -> bool
-
-// LucideNode metotları:
-// LucideNode::start(config: NodeConfig) -> Result<Arc<LucideNode>, CoreError>
-// LucideNode::account_id(&self) -> String
-// LucideNode::health_check(&self) -> String
-// LucideNode::attach_listener(&self, listener: Box<dyn ChatEventListener>)
-// LucideNode::encrypt_local_data(&self, plaintext: Vec<u8>) -> Result<Vec<u8>, CoreError>
-// LucideNode::decrypt_local_data(&self, ciphertext: Vec<u8>) -> Result<Vec<u8>, CoreError>
-// LucideNode::safety_number(&self, peer_id: String) -> Result<String, CoreError>  (Faz 4.2)
-// LucideNode::send_text(&self, peer_id: String, text: String, reply_to: Option<String>, ttl_sec: u32) -> Result<String, CoreError>
-// LucideNode::create_topic(&self, name: String, is_channel: bool) -> Result<TopicInvite, CoreError>   (Faz 5.1)
-// LucideNode::parse_topic_invite(&self, code: String) -> Result<TopicInvite, CoreError>               (Faz 5.1)
-// LucideNode::join_topic(&self, topic_id: String, bootstrap_peers: Vec<String>, owner_id: String, is_channel: bool) -> Result<(), CoreError>  (Faz 5.1)
-// LucideNode::send_topic_text(&self, topic_id: String, text: String, reply_to: Option<String>, ttl_sec: u32) -> Result<String, CoreError>      (Faz 5.1)
-// LucideNode::send_blob(&self, peer_id: String, file_path: String, mime: String) -> Result<String, CoreError>  (Faz 5)
-// LucideNode::on_network_changed(&self)
-// LucideNode::p2p_status(&self) -> String
-// LucideNode::transport_mode(&self) -> TransportMode
-// LucideNode::shutdown(&self)
-
-// CoreError: InvalidConfig(String) | InvalidMnemonic(String) | Crypto(String) | Network(String)
-```
-
-### Faz 4.1 Canlı P2P Semantiği
-- `start`, mnemonic'ten türetilen Ed25519 seed'ini doğrudan `iroh::SecretKey` olarak kullanır; **`iroh::EndpointId` == Lucide `Account ID`** (64 hex). Taşıma modu `RelayOnly` ise `clear_ip_transports()` ile doğrudan UDP adayları kapatılır; `custom_relays` boş değilse `RelayMode::Custom` kullanılır.
-- `send_text`: eşe canlı QUIC bağlantısı açıp imzalı/doldurulmuş çerçeveyi gönderir, `DeliveryAck` okuyana dek bekler (20 sn zaman aşımı). Başarıda 32 hex `msg_id` döner; eş çevrimdışıysa `CoreError::Network` döner ve Kotlin mesajı `QUEUED` durumunda tutar; ack sonrası `DELIVERED` olur.
-- `attach_listener` sonrası olaylar core worker thread'lerinde gelir; Kotlin uygulaması olayları ana dispatcher'a taşımalıdır (AppViewModel bunu yapar). Kurulum anında mevcut relay durumu anında `PeerStatusChanged` olarak döner; sonraki değişimler relay izleme görevinden gelir.
-- `p2p_status()` tek satır tanı döndürür: bağlıysa aktif relay URL'si, değilse kısa hata nedeni (ör. `DirectP2p · relay: https://...` / `RelayOnly · relay yok · <kısa neden>`).
-- `on_network_changed`: Android `P2PForegroundService` (`ConnectivityManager.NetworkCallback`) Wi-Fi ↔ 4.5G/5G geçişlerinde tetikler; Rust tarafı `Endpoint::network_change()` çağırır. Ayarlar'daki "Yenile" butonu aynı yolu kullanır.
-- Android DNS: `/etc/resolv.conf` yoktur; `JNI_OnLoad` → `install_android_jni_context` sistem DNS adlarını JNI üzerinden sağlar, `DnsResolver` Cloudflare/Google DoH yedekleriyle kurulur.
-
-### Faz 5.1 Canlı Gossip Semantiği (Grup + Kanal)
-- **Çoklama:** Tek `iroh::Endpoint` üzerinde `iroh::protocol::Router` ile `/lucide/dm/1` (DM bi-stream handler) ve `/lucide/gossip/1` (`iroh-gossip` 0.103 aktörü, `max_message_size = MAX_FRAME`) birlikte çalışır; endpoint kabul döngüsünü Router devralır, `Endpoint::accept()` çağrılmaz.
-- **TopicId:** Her Grup/Kanal için 32 bayt rastgele `TopicId` (64 hex). Gossip katılımı `bootstrap_peers` (en az owner Account ID'si) ile başlar; adres çözümü endpoint'in n0 DNS adres arama servislerinden yapılır.
-- **Davet Kodu:** `lucide-topic://<topic_hex>?peer=<owner_account_id>&kind=group|channel&name=<url_encoded>`; `parse_topic_invite` kodu doğrular (hex uzunlukları, Ed25519 açık anahtar, kind, %XX-kodlu UTF-8 ad) ve çözümler. Oluşturan kodla birlikte `topicId` + `ownerId` + `isChannel` döner.
-- **Wire format:** Topic yayınları DM ile aynı `EnvelopeV1` çerçevesini kullanır; `recipient_id` alanı `topic_id` baytlarını taşır. Alıcı önce imzayı ve `recipient_id == topic_id` koşulunu doğrular.
-- **Kanal kuralı:** Kanal mesajları yalnızca oluşturanın (owner) Ed25519 anahtarıyla imzalanır; aboneler `sender_id == owner_id` kontrolünü yapar, sahte/izinsiz zarfları düşer. `send_topic_text` owner olmayan abonede `CoreError::Network` döner (Kotlin UI yazma kutusu yerine salt-okunur bant gösterir).
-- **Grup kuralı:** Katılan her üye kendi Ed25519 anahtarıyla imzalı mesaj yayınlar; doğrulanmış yayınlar tüm bağlı üyelere `ChatEvent::TopicMessageReceived { topic_id, msg_id, sender_id, body, reply_to, timestamp_ms, ttl_sec }` olarak düşer.
-- **Yeniden katılım:** Kotlin, Grup/Kanal kayıtlarında `topicId`/`inviteCode`/`ownerId` saklar; uygulama açılışında kayıtlı topic'lere `join_topic` ile otomatik (idempotent) yeniden katılır.
-
-### Yerel Şifreli Depolama (`v0.4` — Faz 3.2)
-- `LucideNode`, başlatmada mnemonic'ten türetilen 32 baytlık `db_key`'i `Zeroizing<[u8; 32]>` olarak tutar; mnemonic'i saklamaz ve başlatma sonunda bellekten siler.
-- `encrypt_local_data`: 12 bayt OS RNG rastgele nonce üretir, `ChaCha20Poly1305` (key = `db_key`) ile şifreler ve `nonce (12 B) || ciphertext || Poly1305 tag (16 B)` döndürür.
-- `decrypt_local_data`: 12 baytlık nonce'u ayırır, 28 bayttan kısa veya kimlik doğrulaması bozuk girdiyi `CoreError::Crypto` ile reddeder.
-- Android `LocalChatStore`: JSON durumu `LucideNode.encryptLocalData` ile şifreleyip `filesDir/lucide_local_state.enc` dosyasına yazar; açılışta `decryptLocalData` ile çözer. Eski düz metin `filesDir/lucide_local_state.json` varsa bir kez şifreli `.enc` dosyasına taşınıp silinir.
+- **Serbest fonksiyonlar:** `generate_mnemonic() -> String`, `validate_mnemonic(phrase: String) -> bool`, `identity_from_mnemonic(phrase: String) -> Result<IdentityKeys, CoreError>`.
+- **`NodeConfig`:** `{ data_dir, mnemonic, transport_mode, custom_relays }`.
+- **`CoreError`:** `InvalidConfig | InvalidMnemonic | Crypto | Network`.
+- **`TransportMode`:** `DirectP2p | RelayOnly`.
+- **`ChatEvent`:** `PeerStatusChanged`, `MessageReceived`, `BlobMessageReceived`, `TopicMessageReceived`, `AckReceived`, `ReadReceived`, `ReactionReceived`, `MessageEdited`, `MessageDeleted`, `TypingReceived`, `Error`.
+- **`LucideNode` metotları:**
+  - Kimlik/durum: `start`, `account_id`, `health_check`, `attach_listener`, `set_display_name`, `lookup_peer_name`, `p2p_status`, `transport_mode`, `on_network_changed`, `shutdown`.
+  - Yerel şifreleme: `encrypt_local_data`, `decrypt_local_data`.
+  - E2EE & 1-1: `safety_number`, `e2ee_status`, `send_text`, `send_blob`, `send_read_receipt`, `send_typing`, `probe_peer_presence`.
+  - Grup/Kanal & etkileşim: `create_topic`, `parse_topic_invite`, `join_topic`, `send_topic_text`, `rotate_group_key`, `group_e2ee_info`, `send_reaction`, `edit_message`, `delete_message_for_everyone`.
+  - Servis düğümü: `set_service_nodes`, `register_username`, `resolve_username`, `sync_mailbox`.
 
 ---
 
-## 7. Android Uç Nokta Sertleştirme ve Doğrulama Standartları
+## 6. Yerel Depolama, Yedekleme ve Android Sertleştirme
 
-- **Ekran & Klavye:** `WindowManager.LayoutParams.FLAG_SECURE` varsayılan açık (Ayarlar'dan yönetilebilir), `IME_FLAG_NO_PERSONALIZED_LEARNING` aktif, panoya kopyalanan seed/mesaj 30 sn sonra otomatik temizlenir.
-- **Sürekli Test:** Her PR/push'ta `cargo test` (BIP-39/Ed25519 determinizm, `vodozemac` roundtrip, ML-KEM-768 kapsülleme, padding kova boyutu ve `zeroize` testleri) zorunludur; büyük değişikliklerde `cargo-fuzz` ve bağımsız güvenlik denetimi hedeflenir.
+- **Şifreli Uygulama Durumu (`LocalChatStore.kt`):** `filesDir/lucide_local_state_<scope>.enc` (`12 B nonce || ChaCha20-Poly1305 ciphertext || 16 B tag`, `db_key` ile). Yazımlar `AppViewModel` içinde tek iş parçacıklı FIFO `persistExecutor` üzerinden sıralanır; `blockedPeers` tüm anlık görüntülerde korunur.
+- **Yedekleme (`.lucidebackup`):** `LUCIDBK1` başlığı + `db_key` ile şifreli JSON (sıfır bulut).
+- **Uygulama Kilidi (`AppLockStore.kt` + `AppLockScreen.kt`):** PBKDF2-HMAC-SHA256 (`120_000` iterasyon, 16 B tuz, sabit zamanlı karşılaştırma), `Dispatchers.Default` üzerinde arka plan doğrulama, ardışık hatalı denemelerde üstel bekleme (`5 -> 30s`, `6 -> 60s`, `7 -> 5dk`, `8+ -> 15dk`), PIN kapatırken mevcut PIN doğrulaması ve maskeli sayısal klavye.
+- **Medya & Sır Hijyeni:** Süresi dolan/silinen/temizlenen mesajlara ait `filesDir/media/` dosyaları güvenli canonical-path kontrolüyle silinir; `filesDir/blobs/` önbelleği açılışta `24 saat` eşiğiyle budanır. `FLAG_SECURE` varsayılan açık, pano kopyaları 30 sn sonra temizlenir (`EXTRA_IS_SENSITIVE`).
+- **CI Doğrulama Kapısı:** `.github/workflows/android-release.yml` her push'ta `cargo clippy --locked --all-targets -- -D warnings`, `cargo test --locked`, `cargo-ndk` (`arm64-v8a`), `uniffi-bindgen`, Gradle APK (`debug`/`release`) ve Linux `x86_64`/`aarch64` `lucide-node` derlemelerini çalıştırır.

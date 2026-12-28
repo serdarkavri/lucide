@@ -125,3 +125,12 @@
 - [x] `LocalChatStore.exportEncryptedBackup` / `importEncryptedBackup`: 12-kelime kimlikten türetilen Rust ChaCha20-Poly1305 `db_key` ile şifreli `.lucidebackup` dışa/içe aktarma (sıfır bulut, Android SAF)
 - [x] Cihaz içi engelleme listesi (`blockedPeers`): engellenen `Account ID` kaynaklı DM/medya/yazıyor sinyallerini sessizce düşürme + Ayarlar'dan engel kaldırma
 - [x] Sohbet uzun basma menüsüne **Mesaj geçmişini temizle**, **Sohbeti sil** ve **Kişiyi engelle / Engeli kaldır** aksiyonları
+
+## Faz 9 — Güvenlik & Kararlılık Sertleştirme (TAMAMLANDI)
+- [x] `AppViewModel.kt`: `importEncryptedBackup` derleme hatası (`ensureSavedChat`), `createChat` `blockedPeers` kaybı ve FIFO `persistExecutor` sıralı yazım düzeltildi (`381d3e4`)
+- [x] `e2ee.rs`: Kalıcı `consumed_inits` + bellek-içi `unadopted_inits` replay/session-rollback koruması, `skip_message_keys` replay reddi, `fsync` atomik yazım ve hata durumunda durum geri alma (`3c482ad`)
+- [x] `service_node.rs`: `NAME_CLOCK_SKEW_MS` (2 dk) backdate ad gaspı koruması, güvenilen `--peers` `/lucide/sync/1`, `MAX_NAME_RECORDS`, gönderici bazlı/global posta kutusu kotaları + v1 migrasyon, `node_key.bin` `0600` + `Zeroizing` (`bbdc3df`)
+- [x] `network.rs` + `ffi.rs`: 1-1 DM düz metin downgrade reddi, `shutdown` `await_holding_lock` deadlock düzeltmesi, `nativePing` `unsafe` imzası ve sıfır-uyarı `cargo clippy` (`bbdc3df`)
+- [x] Android gizlilik sertleştirmesi: PBKDF2 PIN üstel bekleme + arka plan doğrulama + kapatırken PIN onayı + maskeli giriş, heap `currentMnemonic` kaldırma, `filesDir/media/` ve 24 sa `filesDir/blobs/` temizliği (`7a9bf66`, `6443bb2`)
+- [x] CI: `android-release.yml` içine `cargo clippy --locked --all-targets -- -D warnings` kapısı eklendi ve `docs/PROTOCOL.md` v0.8 senkronize edildi
+
