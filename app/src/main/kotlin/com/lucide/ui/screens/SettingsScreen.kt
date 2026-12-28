@@ -21,6 +21,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Icon
@@ -37,6 +38,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -45,6 +47,8 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -52,6 +56,7 @@ import android.net.Uri
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import com.lucide.bridge.PinVerifyResult
 import com.lucide.data.LocalChatStore
 import com.lucide.ui.components.QrCodeDialog
 import com.lucide.ui.theme.LocalLucideTokens
@@ -63,6 +68,7 @@ import com.lucide.ui.theme.lucideAmbientBackdrop
 import com.lucide.ui.theme.lucideGlassSurface
 import com.lucide.viewmodel.CoreStatus
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import uniffi.lucide_core.TransportMode
 
 @Composable
@@ -96,7 +102,7 @@ fun SettingsScreen(
     onToggleNotificationPreview: (Boolean) -> Unit = {},
     appLockEnabled: Boolean = false,
     onEnableAppLock: (String) -> Unit = {},
-    onDisableAppLock: () -> Unit = {},
+    onDisableAppLock: suspend (String) -> PinVerifyResult = { PinVerifyResult(true) },
     blockedPeers: Set<String> = emptySet(),
     peerNames: Map<String, String> = emptyMap(),
     onUnblockPeer: (String) -> Unit = {},
@@ -117,6 +123,7 @@ fun SettingsScreen(
 ) {
     BackHandler(onBack = onBack)
     val context = LocalContext.current
+    val coroutineScope = rememberCoroutineScope()
     var copied by remember { mutableStateOf(false) }
     var accountQrVisible by remember { mutableStateOf(false) }
     var nameInput by remember(displayName) { mutableStateOf(displayName) }
@@ -124,6 +131,8 @@ fun SettingsScreen(
     var uniqueNameInput by remember(registeredUsername) { mutableStateOf(registeredUsername.orEmpty()) }
     var nodeInput by remember { mutableStateOf("") }
     var pinDialogVisible by remember { mutableStateOf(false) }
+    var disablePinDialogVisible by remember { mutableStateOf(false) }
+    var pinVerifying by remember { mutableStateOf(false) }
     var pinInput by remember { mutableStateOf("") }
     var pinError by remember { mutableStateOf<String?>(null) }
     val exportBackupLauncher = rememberLauncherForActivityResult(
@@ -788,12 +797,12 @@ fun SettingsScreen(
                         Switch(
                             checked = appLockEnabled,
                             onCheckedChange = { enable ->
+                                pinInput = ""
+                                pinError = null
                                 if (enable) {
-                                    pinInput = ""
-                                    pinError = null
                                     pinDialogVisible = true
                                 } else {
-                                    onDisableAppLock()
+                                    disablePinDialogVisible = true
                                 }
                             },
                         )
@@ -822,6 +831,8 @@ fun SettingsScreen(
                                     },
                                     singleLine = true,
                                     placeholder = { Text("6 rakam girin", color = tokens.textSecondary) },
+                                    visualTransformation = PasswordVisualTransformation(),
+                                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.NumberPassword),
                                     textStyle = TextStyle(
                                         color = tokens.textPrimary,
                                         fontFamily = FontFamily.Monospace,
@@ -857,6 +868,100 @@ fun SettingsScreen(
                         },
                         dismissButton = {
                             TextButton(onClick = { pinDialogVisible = false }) {
+                                Text("Vazgeç", color = tokens.textSecondary)
+                            }
+                        },
+                    )
+                }
+
+                if (disablePinDialogVisible) {
+                    AlertDialog(
+                        onDismissRequest = { if (!pinVerifying) disablePinDialogVisible = false },
+                        containerColor = tokens.surface,
+                        title = {
+                            Text(
+                                text = "PIN Kilidini Kaldır",
+                                color = tokens.textPrimary,
+                                fontSize = 16.sp,
+                                fontWeight = FontWeight.SemiBold,
+                            )
+                        },
+                        text = {
+                            Column {
+                                Text(
+                                    text = "Kilidi kapatmak için mevcut 6 haneli PIN kodunu doğrulayın.",
+                                    color = tokens.textSecondary,
+                                    fontSize = 12.sp,
+                                )
+                                Spacer(Modifier.height(10.dp))
+                                OutlinedTextField(
+                                    value = pinInput,
+                                    onValueChange = { raw ->
+                                        pinInput = raw.filter { it.isDigit() }.take(6)
+                                        pinError = null
+                                    },
+                                    singleLine = true,
+                                    placeholder = { Text("Mevcut PIN", color = tokens.textSecondary) },
+                                    visualTransformation = PasswordVisualTransformation(),
+                                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.NumberPassword),
+                                    textStyle = TextStyle(
+                                        color = tokens.textPrimary,
+                                        fontFamily = FontFamily.Monospace,
+                                        fontSize = 16.sp,
+                                    ),
+                                    colors = OutlinedTextFieldDefaults.colors(
+                                        focusedTextColor = tokens.textPrimary,
+                                        unfocusedTextColor = tokens.textPrimary,
+                                        focusedBorderColor = tokens.accent,
+                                        unfocusedBorderColor = tokens.outline,
+                                        cursorColor = tokens.accent,
+                                    ),
+                                )
+                                pinError?.let { err ->
+                                    Spacer(Modifier.height(6.dp))
+                                    Text(text = err, color = tokens.error, fontSize = 12.sp)
+                                }
+                            }
+                        },
+                        confirmButton = {
+                            TextButton(
+                                enabled = !pinVerifying,
+                                onClick = {
+                                    if (pinInput.length != 6) {
+                                        pinError = "PIN tam 6 rakam olmalıdır"
+                                    } else {
+                                        pinVerifying = true
+                                        pinError = null
+                                        coroutineScope.launch {
+                                            val result = onDisableAppLock(pinInput)
+                                            pinVerifying = false
+                                            if (result.success) {
+                                                disablePinDialogVisible = false
+                                                pinInput = ""
+                                            } else if (result.lockoutRemainingMs > 0L) {
+                                                val sec = ((result.lockoutRemainingMs + 999L) / 1000L).toInt().coerceAtLeast(1)
+                                                pinError = "Çok fazla hatalı deneme — ${sec}sn bekleyin"
+                                                pinInput = ""
+                                            } else {
+                                                pinError = "Mevcut PIN hatalı"
+                                                pinInput = ""
+                                            }
+                                        }
+                                    }
+                                },
+                            ) {
+                                Text(
+                                    if (pinVerifying) "Doğrulanıyor…" else "Kilidi Kaldır",
+                                    color = tokens.error,
+                                    fontWeight = FontWeight.SemiBold,
+                                )
+                            }
+                        },
+                        dismissButton = {
+                            TextButton(
+                                enabled = !pinVerifying,
+                                onClick = { disablePinDialogVisible = false },
+                            ) {
                                 Text("Vazgeç", color = tokens.textSecondary)
                             }
                         },

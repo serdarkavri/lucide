@@ -21,9 +21,12 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -31,34 +34,71 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.lucide.bridge.PinVerifyResult
 import com.lucide.ui.theme.LocalLucideTokens
 import com.lucide.ui.theme.LucideIcons
 import com.lucide.ui.theme.lucideAmbientBackdrop
 import com.lucide.ui.theme.lucideGlassSurface
 import com.lucide.ui.theme.lucidePressScale
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 
 /**
- * Faz 8.1: Liquid Glass / Material 3 Expressive+ uyumlu 6 haneli gizlilik kilit ekrani.
+ * Faz 8.1 / 9: Liquid Glass / Material 3 Expressive+ uyumlu 6 haneli gizlilik kilit ekrani.
  */
 @Composable
 fun AppLockScreen(
-    onVerifyPin: (String) -> Boolean,
+    initialLockoutMs: Long = 0L,
+    onVerifyPin: suspend (String) -> PinVerifyResult,
 ) {
     val tokens = LocalLucideTokens.current
+    val scope = rememberCoroutineScope()
     var entered by remember { mutableStateOf("") }
     var errorMessage by remember { mutableStateOf<String?>(null) }
+    var verifying by remember { mutableStateOf(false) }
+    var lockoutRemainingSec by remember {
+        mutableIntStateOf(((initialLockoutMs + 999L) / 1000L).toInt().coerceAtLeast(0))
+    }
+
+    LaunchedEffect(lockoutRemainingSec) {
+        if (lockoutRemainingSec > 0) {
+            delay(1000L)
+            lockoutRemainingSec -= 1
+        }
+    }
 
     fun pushDigit(digit: String) {
-        if (entered.length >= 6) return
+        if (verifying || lockoutRemainingSec > 0 || entered.length >= 6) return
         errorMessage = null
         val next = entered + digit
         entered = next
         if (next.length == 6) {
-            if (!onVerifyPin(next)) {
-                errorMessage = "PIN hatalı, tekrar deneyin"
-                entered = ""
+            verifying = true
+            scope.launch {
+                val result = onVerifyPin(next)
+                verifying = false
+                if (!result.success) {
+                    entered = ""
+                    if (result.lockoutRemainingMs > 0L) {
+                        lockoutRemainingSec = ((result.lockoutRemainingMs + 999L) / 1000L).toInt().coerceAtLeast(1)
+                        errorMessage = "Çok fazla hatalı deneme"
+                    } else {
+                        errorMessage = "PIN hatalı, tekrar deneyin (${result.failedAttempts}/5)"
+                    }
+                }
             }
         }
+    }
+
+    val statusText = when {
+        lockoutRemainingSec > 0 -> "Çok fazla hatalı deneme — ${lockoutRemainingSec}sn bekleyin"
+        verifying -> "Doğrulanıyor…"
+        errorMessage != null -> errorMessage!!
+        else -> "Devam etmek için 6 haneli PIN kodunu girin"
+    }
+    val statusColor = when {
+        lockoutRemainingSec > 0 || errorMessage != null -> tokens.error
+        else -> tokens.textSecondary
     }
 
     Box(
@@ -101,8 +141,8 @@ fun AppLockScreen(
                 )
                 Spacer(Modifier.height(6.dp))
                 Text(
-                    text = errorMessage ?: "Devam etmek için 6 haneli PIN kodunu girin",
-                    color = if (errorMessage != null) tokens.error else tokens.textSecondary,
+                    text = statusText,
+                    color = statusColor,
                     fontSize = 13.sp,
                 )
                 Spacer(Modifier.height(28.dp))
@@ -149,6 +189,7 @@ fun AppLockScreen(
                                 PinKeyButton(
                                     label = key,
                                     onClick = {
+                                        if (verifying || lockoutRemainingSec > 0) return@PinKeyButton
                                         if (key == "⌫") {
                                             if (entered.isNotEmpty()) {
                                                 entered = entered.dropLast(1)

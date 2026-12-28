@@ -124,7 +124,10 @@ class MainActivity : ComponentActivity() {
                     }
                 }
                 when {
-                    state.appLocked -> AppLockScreen(onVerifyPin = viewModel::unlockWithPin)
+                    state.appLocked -> AppLockScreen(
+                        initialLockoutMs = viewModel.pinLockoutRemainingMs(),
+                        onVerifyPin = viewModel::unlockWithPinAsync,
+                    )
                     !state.initialized -> LoadingScreen()
                     state.onboardingVisible -> OnboardingScreen(
                         core = state.core,
@@ -168,7 +171,7 @@ class MainActivity : ComponentActivity() {
                         onToggleNotificationPreview = viewModel::setNotificationPreviewEnabled,
                         appLockEnabled = state.appLockEnabled,
                         onEnableAppLock = viewModel::enableAppLock,
-                        onDisableAppLock = viewModel::disableAppLock,
+                        onDisableAppLock = viewModel::disableAppLockWithPin,
                         blockedPeers = state.blockedPeers,
                         peerNames = state.peerNames,
                         onUnblockPeer = viewModel::unblockPeer,
