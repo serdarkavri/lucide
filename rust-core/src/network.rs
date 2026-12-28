@@ -809,14 +809,13 @@ impl LucideTransport {
             .map_err(|error| CoreError::Network(format!("peer unreachable: {error}")))?;
         self.ensure_conn_task(&conn, peer);
         let peer_bytes = *peer.as_bytes();
-        let payload = if self.e2ee.has_session(&peer_bytes) {
-            let enc = self
-                .e2ee
-                .encrypt_dm(&peer_bytes, &InnerDmPayload::ReadReceipt { target_msg_id })?;
-            Payload::EncryptedDm(enc)
-        } else {
-            Payload::ReadReceipt { target_msg_id }
-        };
+        if !self.e2ee.has_session(&peer_bytes) {
+            return Ok(());
+        }
+        let enc = self
+            .e2ee
+            .encrypt_dm(&peer_bytes, &InnerDmPayload::ReadReceipt { target_msg_id })?;
+        let payload = Payload::EncryptedDm(enc);
         let payload_bytes = postcard::to_allocvec(&payload)
             .map_err(|error| CoreError::Network(format!("read receipt encode failed: {error}")))?;
         let envelope = EnvelopeV1 {
@@ -2186,28 +2185,26 @@ impl LucideTransport {
                             key_id,
                             chain_key,
                             iteration,
-                        }) => {
-                            if self
-                                .e2ee
-                                .store_peer_sender_key(
-                                    topic_id,
-                                    envelope.sender_id,
-                                    key_id,
-                                    chain_key,
-                                    iteration,
-                                )
-                                .is_ok()
-                            {
-                                let topic_state = self
-                                    .topics
-                                    .lock()
-                                    .expect("topics lock poisoned")
-                                    .get(&topic_id)
-                                    .cloned();
-                                if let Some(st) = topic_state {
-                                    if !st.is_channel {
-                                        self.drain_pending_group_messages(&st, envelope.sender_id);
-                                    }
+                        }) if self
+                            .e2ee
+                            .store_peer_sender_key(
+                                topic_id,
+                                envelope.sender_id,
+                                key_id,
+                                chain_key,
+                                iteration,
+                            )
+                            .is_ok() =>
+                        {
+                            let topic_state = self
+                                .topics
+                                .lock()
+                                .expect("topics lock poisoned")
+                                .get(&topic_id)
+                                .cloned();
+                            if let Some(st) = topic_state {
+                                if !st.is_channel {
+                                    self.drain_pending_group_messages(&st, envelope.sender_id);
                                 }
                             }
                         }
@@ -2227,8 +2224,9 @@ impl LucideTransport {
         // Topic'lerden temiz çık ve gossip aktörünü durdur.
         self.topics.lock().expect("topics lock poisoned").clear();
         let _ = self.gossip.shutdown().await;
-        // Router kapatılınca DM handler'ları ve endpoint de kapanır.
-        if let Some(router) = self.router.lock().expect("router lock poisoned").take() {
+        // Router kilidini `.await` öncesinde bırak (deadlock önleme).
+        let router = self.router.lock().expect("router lock poisoned").take();
+        if let Some(router) = router {
             let _ = router.shutdown().await;
         }
         self.tasks.lock().expect("tasks lock poisoned").abort_all();
@@ -2311,14 +2309,9 @@ impl LucideTransport {
                 online: true,
             });
         }
-        loop {
-            match conn.accept_bi().await {
-                Ok((send, recv)) => {
-                    let me = self.clone();
-                    self.spawn(async move { me.handle_stream(send, recv, remote).await });
-                }
-                Err(_) => break,
-            }
+        while let Ok((send, recv)) = conn.accept_bi().await {
+            let me = self.clone();
+            self.spawn(async move { me.handle_stream(send, recv, remote).await });
         }
         self.managed_conns
             .lock()
@@ -2352,36 +2345,18 @@ impl LucideTransport {
             return;
         }
         match decode_payload(&envelope) {
-            Ok(Payload::Text { body, reply_to }) => {
-                self.emit_dm_and_ack(&envelope, body, reply_to, None, send)
-                    .await;
-            }
-            Ok(Payload::TextWithProfile {
-                body,
-                reply_to,
-                sender_name,
-            }) => {
-                self.emit_dm_and_ack(
-                    &envelope,
-                    body,
-                    reply_to,
-                    sanitize_display_name(sender_name),
-                    send,
-                )
-                .await;
+            // Güvenlik sertleştirmesi: 1-1 DM'de düz metin downgrade reddedilir;
+            // tüm metin ve okundu bilgileri PQ-Hibrit Double Ratchet (`EncryptedDm`) içinde olmalıdır.
+            Ok(Payload::Text { .. })
+            | Ok(Payload::TextWithProfile { .. })
+            | Ok(Payload::ReadReceipt { .. }) => {
+                let _ = send.finish();
             }
             Ok(Payload::DeliveryAck { target_msg_id }) => {
                 self.emit(ChatEvent::AckReceived {
                     msg_id: hex_encode(&target_msg_id),
                     delivered: true,
                 });
-            }
-            Ok(Payload::ReadReceipt { target_msg_id }) => {
-                self.emit(ChatEvent::ReadReceived {
-                    sender_id: hex_encode(&envelope.sender_id),
-                    msg_id: hex_encode(&target_msg_id),
-                });
-                let _ = send.finish();
             }
             Ok(Payload::ProfileRequest) => {
                 let display_name = self
@@ -3163,15 +3138,16 @@ mod tests {
         let (transport, events) = test_transport().await;
         let own = transport.endpoint.id().to_string();
 
-        let guard = events.lock().expect("events");
-        assert!(
-            guard.iter().any(|event| matches!(
-                event,
-                ChatEvent::PeerStatusChanged { peer_id, .. } if *peer_id == own
-            )),
-            "initial PeerStatusChanged must be delivered synchronously"
-        );
-        drop(guard);
+        {
+            let guard = events.lock().expect("events");
+            assert!(
+                guard.iter().any(|event| matches!(
+                    event,
+                    ChatEvent::PeerStatusChanged { peer_id, .. } if *peer_id == own
+                )),
+                "initial PeerStatusChanged must be delivered synchronously"
+            );
+        }
 
         let status = transport.status();
         assert!(
@@ -3224,34 +3200,32 @@ mod tests {
         .await;
         assert!(deadline.is_ok(), "MessageReceived + AckReceived must arrive");
 
-        let bob_guard = bob_events.lock().expect("events");
-        let received = bob_guard
-            .iter()
-            .find_map(|event| match event {
-                ChatEvent::MessageReceived { .. } => Some(event),
-                _ => None,
-            })
-            .expect("bob must have a MessageReceived");
-        match received {
-            ChatEvent::MessageReceived {
-                sender_id,
-                msg_id: received_id,
-                text,
-                reply_to,
-                timestamp_ms,
-                ttl_sec,
-                ..
-            } => {
-                assert_eq!(*sender_id, alice.endpoint.id().to_string());
-                assert_eq!(received_id, &msg_id);
-                assert_eq!(text, "merhaba lucide");
-                assert!(reply_to.is_none());
-                assert_eq!(*ttl_sec, 30);
-                assert!(*timestamp_ms > 0);
+        {
+            let bob_guard = bob_events.lock().expect("events");
+            let received = bob_guard
+                .iter()
+                .find(|event| matches!(event, ChatEvent::MessageReceived { .. }))
+                .expect("bob must have a MessageReceived");
+            match received {
+                ChatEvent::MessageReceived {
+                    sender_id,
+                    msg_id: received_id,
+                    text,
+                    reply_to,
+                    timestamp_ms,
+                    ttl_sec,
+                    ..
+                } => {
+                    assert_eq!(*sender_id, alice.endpoint.id().to_string());
+                    assert_eq!(received_id, &msg_id);
+                    assert_eq!(text, "merhaba lucide");
+                    assert!(reply_to.is_none());
+                    assert_eq!(*ttl_sec, 30);
+                    assert!(*timestamp_ms > 0);
+                }
+                _ => unreachable!(),
             }
-            _ => unreachable!(),
         }
-        drop(bob_guard);
 
         alice.shutdown().await;
         bob.shutdown().await;
@@ -3437,38 +3411,37 @@ mod tests {
         .await;
         assert!(deadline.is_ok(), "alice must receive bob's group broadcast");
 
-        let bob_guard = bob_events.lock().expect("events");
-        let event = bob_guard
-            .iter()
-            .find_map(|event| match event {
-                ChatEvent::TopicMessageReceived { body, .. } if body == "merhaba grup" => {
-                    Some(event)
+        {
+            let bob_guard = bob_events.lock().expect("events");
+            let event = bob_guard
+                .iter()
+                .find(|event| matches!(
+                    event,
+                    ChatEvent::TopicMessageReceived { body, .. } if body == "merhaba grup"
+                ))
+                .expect("bob must have the topic event");
+            match event {
+                ChatEvent::TopicMessageReceived {
+                    topic_id,
+                    msg_id,
+                    sender_id,
+                    body,
+                    reply_to,
+                    timestamp_ms,
+                    ttl_sec,
+                    ..
+                } => {
+                    assert_eq!(*topic_id, invite.topic_id);
+                    assert_eq!(*sender_id, alice.endpoint_id().to_string());
+                    assert_eq!(body, "merhaba grup");
+                    assert_eq!(msg_id.len(), 32);
+                    assert_eq!(*ttl_sec, 30);
+                    assert!(reply_to.is_none());
+                    assert!(*timestamp_ms > 0);
                 }
-                _ => None,
-            })
-            .expect("bob must have the topic event");
-        match event {
-            ChatEvent::TopicMessageReceived {
-                topic_id,
-                msg_id,
-                sender_id,
-                body,
-                reply_to,
-                timestamp_ms,
-                ttl_sec,
-                ..
-            } => {
-                assert_eq!(*topic_id, invite.topic_id);
-                assert_eq!(*sender_id, alice.endpoint_id().to_string());
-                assert_eq!(body, "merhaba grup");
-                assert_eq!(msg_id.len(), 32);
-                assert_eq!(*ttl_sec, 30);
-                assert!(reply_to.is_none());
-                assert!(*timestamp_ms > 0);
+                _ => unreachable!(),
             }
-            _ => unreachable!(),
         }
-        drop(bob_guard);
 
         alice.shutdown().await;
         bob.shutdown().await;
@@ -3988,33 +3961,34 @@ mod tests {
         });
         assert!(got_reaction, "alice must receive encrypted reaction");
 
-        let bob_guard = bob_events.lock().expect("bob events");
-        let got_edit = bob_guard.iter().any(|ev| {
-            matches!(
-                ev,
-                ChatEvent::MessageEdited {
-                    topic_id: None,
-                    sender_id,
-                    target_msg_id,
-                    new_body,
-                    ..
-                } if sender_id == &alice_id && target_msg_id == &msg_id && new_body == "duzenlenmis mesaj"
-            )
-        });
-        assert!(got_edit, "bob must receive encrypted edit");
+        {
+            let bob_guard = bob_events.lock().expect("bob events");
+            let got_edit = bob_guard.iter().any(|ev| {
+                matches!(
+                    ev,
+                    ChatEvent::MessageEdited {
+                        topic_id: None,
+                        sender_id,
+                        target_msg_id,
+                        new_body,
+                        ..
+                    } if sender_id == &alice_id && target_msg_id == &msg_id && new_body == "duzenlenmis mesaj"
+                )
+            });
+            assert!(got_edit, "bob must receive encrypted edit");
 
-        let got_delete = bob_guard.iter().any(|ev| {
-            matches!(
-                ev,
-                ChatEvent::MessageDeleted {
-                    topic_id: None,
-                    sender_id,
-                    target_msg_id,
-                } if sender_id == &alice_id && target_msg_id == &msg_id
-            )
-        });
-        assert!(got_delete, "bob must receive encrypted delete");
-        drop(bob_guard);
+            let got_delete = bob_guard.iter().any(|ev| {
+                matches!(
+                    ev,
+                    ChatEvent::MessageDeleted {
+                        topic_id: None,
+                        sender_id,
+                        target_msg_id,
+                    } if sender_id == &alice_id && target_msg_id == &msg_id
+                )
+            });
+            assert!(got_delete, "bob must receive encrypted delete");
+        }
 
         alice.shutdown().await;
         bob.shutdown().await;
@@ -4112,29 +4086,70 @@ mod tests {
             tokio::time::sleep(Duration::from_millis(50)).await;
         }
 
-        let bob_guard = bob_events.lock().expect("bob events");
-        assert!(
-            bob_guard.iter().any(|ev| matches!(
-                ev,
-                ChatEvent::TypingReceived { sender_id, active: true } if sender_id == &alice_id
-            )),
-            "bob must receive typing=true"
-        );
-        assert!(
-            bob_guard.iter().any(|ev| matches!(
-                ev,
-                ChatEvent::TypingReceived { sender_id, active: false } if sender_id == &alice_id
-            )),
-            "bob must receive typing=false"
-        );
-        assert!(
-            bob_guard.iter().any(|ev| matches!(
-                ev,
-                ChatEvent::PeerStatusChanged { peer_id, online: true } if peer_id == &alice_id
-            )),
-            "bob must observe alice online presence"
-        );
-        drop(bob_guard);
+        {
+            let bob_guard = bob_events.lock().expect("bob events");
+            assert!(
+                bob_guard.iter().any(|ev| matches!(
+                    ev,
+                    ChatEvent::TypingReceived { sender_id, active: true } if sender_id == &alice_id
+                )),
+                "bob must receive typing=true"
+            );
+            assert!(
+                bob_guard.iter().any(|ev| matches!(
+                    ev,
+                    ChatEvent::TypingReceived { sender_id, active: false } if sender_id == &alice_id
+                )),
+                "bob must receive typing=false"
+            );
+            assert!(
+                bob_guard.iter().any(|ev| matches!(
+                    ev,
+                    ChatEvent::PeerStatusChanged { peer_id, online: true } if peer_id == &alice_id
+                )),
+                "bob must observe alice online presence"
+            );
+        }
+
+        alice.shutdown().await;
+        bob.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn plaintext_dm_downgrade_is_rejected() {
+        let (alice, _) = test_transport().await;
+        let (bob, bob_events) = test_transport().await;
+
+        let conn = alice
+            .endpoint
+            .connect(bob.endpoint.addr(), DM_ALPN)
+            .await
+            .expect("connect");
+        let payload_bytes = postcard::to_allocvec(&Payload::Text {
+            body: "downgrade-attempt".to_string(),
+            reply_to: None,
+        })
+        .expect("encode");
+        let env = EnvelopeV1 {
+            version: WIRE_VERSION,
+            msg_id: uuid::Uuid::now_v7().into_bytes(),
+            sender_id: *alice.endpoint.id().as_bytes(),
+            recipient_id: *bob.endpoint.id().as_bytes(),
+            timestamp_ms: unix_ms(),
+            ttl_sec: 0,
+            padded_payload: pad_payload(&payload_bytes).expect("pad"),
+        };
+        let frame = alice.seal_frame(&env).expect("seal");
+        let (mut send, mut recv) = conn.open_bi().await.expect("open_bi");
+        send.write_all(&frame).await.expect("write");
+        send.finish().expect("finish");
+        let _ = recv.read_to_end(MAX_FRAME).await;
+
+        sleep(Duration::from_millis(150)).await;
+        let got_plaintext = bob_events.lock().expect("bob events").iter().any(|ev| {
+            matches!(ev, ChatEvent::MessageReceived { text, .. } if text == "downgrade-attempt")
+        });
+        assert!(!got_plaintext, "plaintext 1-1 DM downgrade must be rejected");
 
         alice.shutdown().await;
         bob.shutdown().await;

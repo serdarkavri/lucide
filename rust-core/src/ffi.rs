@@ -514,7 +514,7 @@ impl Drop for LucideNode {
     fn drop(&mut self) {
         // UniFFI's `close()` (Kotlin) lands here; ensure the endpoint is
         // always closed even if the app never called `shutdown()`.
-        let _ = core_runtime().block_on(self.transport.shutdown());
+        core_runtime().block_on(self.transport.shutdown());
     }
 }
 
@@ -549,7 +549,7 @@ const JNI_NEW_STRING_UTF_INDEX: usize = 167;
 /// # Safety
 /// Called only by the JVM with a valid `JNIEnv*` and class reference.
 #[no_mangle]
-pub extern "C" fn Java_com_lucide_bridge_NativeBridge_nativePing(
+pub unsafe extern "C" fn Java_com_lucide_bridge_NativeBridge_nativePing(
     env: JniEnvPtr,
     _class: JObjectPtr,
 ) -> JObjectPtr {

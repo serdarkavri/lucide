@@ -11,8 +11,9 @@
 //!   mesajlarını çekip kendi cihazında çözer.
 
 use std::cmp::Reverse;
-use std::collections::{HashMap, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::fs;
+use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
@@ -28,6 +29,7 @@ use iroh_gossip::{Event as GossipEvent, Gossip, TopicId};
 use serde::{Deserialize, Serialize};
 use tokio::sync::mpsc;
 use tokio::task::JoinHandle;
+use zeroize::Zeroizing;
 
 use crate::ffi::CoreError;
 use crate::identity::hex_encode;
@@ -54,10 +56,20 @@ pub fn names_mesh_topic_id() -> [u8; 32] {
 pub const NAME_POW_DIFFICULTY_BITS: u32 = 16;
 /// Kullanıcı adı kira süresi (365 gün; yalnızca sahip Ed25519 imzasıyla ücretsiz yenileyebilir).
 pub const NAME_LEASE_MS: u64 = 365 * 24 * 60 * 60 * 1000;
+/// Canlı `@kullanıcıadı` tescil ve gossip yayını için izin verilen saat kayma penceresi (2 dakika).
+pub const NAME_CLOCK_SKEW_MS: u64 = 2 * 60 * 1000;
+/// Tek bir servis düğümünde tutulabilecek azami aktif `@kullanıcıadı` kaydı.
+pub const MAX_NAME_RECORDS: usize = 100_000;
 /// Çevrimdışı şifreli posta kutusu varsayılan saklama süresi (14 gün).
 pub const MAILBOX_DEFAULT_TTL_MS: u64 = 14 * 24 * 60 * 60 * 1000;
 /// Tek bir `Account ID` için posta kutusunda tutulabilecek azami opak zarf sayısı.
 pub const MAX_MAILBOX_PER_RECIPIENT: usize = 256;
+/// Tek bir göndericinin tek bir alıcı kuyruğunda tutabileceği azami opak zarf sayısı.
+pub const MAX_MAILBOX_PER_SENDER_PER_RECIPIENT: usize = 32;
+/// Tek bir servis düğümünün hizmet vereceği azami farklı alıcı posta kutusu sayısı.
+pub const MAX_MAILBOX_RECIPIENTS: usize = 4096;
+/// Tüm posta kutuları için global azami toplam zarf bayt kotası (64 MiB).
+pub const MAX_TOTAL_MAILBOX_BYTES: usize = 64 * 1024 * 1024;
 /// Tek bir posta kutusu veya isim RPC isteğinin azami bayt boyutu.
 pub const MAX_SERVICE_RPC_BYTES: usize = 128 * 1024;
 /// Tek bir şifreli posta kutusu zarfının azami boyutu (64 KiB).
@@ -145,6 +157,11 @@ impl NameRecord {
         }
         if self.expires_at_ms <= now_ms {
             return Err(CoreError::Network("username lease expired".to_string()));
+        }
+        if self.registered_at_ms > now_ms.saturating_add(NAME_CLOCK_SKEW_MS) {
+            return Err(CoreError::InvalidConfig(
+                "username registration timestamp is in the future".to_string(),
+            ));
         }
         let pow_hash = name_pow_hash(&self.name, &self.owner_id, self.seq, self.pow_nonce);
         if leading_zero_bits(&pow_hash) < NAME_POW_DIFFICULTY_BITS {
@@ -310,9 +327,23 @@ pub fn mailbox_fetch_signing_bytes(recipient_id: &[u8; 32], timestamp_ms: u64) -
     out
 }
 
+#[derive(Debug, Clone, Deserialize)]
+struct StoredMailboxItemV1 {
+    msg_id: [u8; 16],
+    expires_at_ms: u64,
+    frame: Vec<u8>,
+}
+
+#[derive(Default, Deserialize)]
+struct ServiceStoreDataV1 {
+    names: HashMap<String, NameRecord>,
+    mailbox: HashMap<[u8; 32], VecDeque<StoredMailboxItemV1>>,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 struct StoredMailboxItem {
     msg_id: [u8; 16],
+    sender_id: [u8; 32],
     expires_at_ms: u64,
     frame: Vec<u8>,
 }
@@ -334,7 +365,34 @@ impl ServiceStore {
         let initial = path
             .as_ref()
             .and_then(|p| fs::read(p).ok())
-            .and_then(|bytes| postcard::from_bytes::<ServiceStoreData>(&bytes).ok())
+            .and_then(|bytes| {
+                if let Ok(v2) = postcard::from_bytes::<ServiceStoreData>(&bytes) {
+                    return Some(v2);
+                }
+                postcard::from_bytes::<ServiceStoreDataV1>(&bytes)
+                    .ok()
+                    .map(|v1| ServiceStoreData {
+                        names: v1.names,
+                        mailbox: v1
+                            .mailbox
+                            .into_iter()
+                            .map(|(recipient, items)| {
+                                (
+                                    recipient,
+                                    items
+                                        .into_iter()
+                                        .map(|it| StoredMailboxItem {
+                                            msg_id: it.msg_id,
+                                            sender_id: [0u8; 32],
+                                            expires_at_ms: it.expires_at_ms,
+                                            frame: it.frame,
+                                        })
+                                        .collect(),
+                                )
+                            })
+                            .collect(),
+                    })
+            })
             .unwrap_or_default();
         Self {
             path,
@@ -377,6 +435,11 @@ impl ServiceStore {
                 if let Err(err) = incoming.verify(now) {
                     return NameRpcResponse::Error(err.to_string());
                 }
+                if now.abs_diff(incoming.registered_at_ms) > NAME_CLOCK_SKEW_MS {
+                    return NameRpcResponse::Error(
+                        "registration timestamp out of allowed window".to_string(),
+                    );
+                }
                 let mut guard = self.data.lock().expect("service store lock poisoned");
                 if let Some(existing) = guard.names.get(&incoming.name) {
                     if existing.expires_at_ms > now {
@@ -393,6 +456,13 @@ impl ServiceStore {
                             );
                         }
                     }
+                } else if guard.names.len() >= MAX_NAME_RECORDS {
+                    guard.names.retain(|_, rec| rec.expires_at_ms > now);
+                    if guard.names.len() >= MAX_NAME_RECORDS {
+                        return NameRpcResponse::Error(
+                            "name registry capacity reached".to_string(),
+                        );
+                    }
                 }
                 guard.names.insert(incoming.name.clone(), incoming.clone());
                 self.persist_locked(&guard);
@@ -401,7 +471,29 @@ impl ServiceStore {
         }
     }
 
-    fn handle_mailbox_request(&self, req: MailboxRpcRequest) -> MailboxRpcResponse {
+    fn total_mailbox_bytes(mailbox: &HashMap<[u8; 32], VecDeque<StoredMailboxItem>>) -> usize {
+        mailbox
+            .values()
+            .flat_map(|q| q.iter())
+            .map(|item| item.frame.len())
+            .sum()
+    }
+
+    fn prune_expired_mailboxes(
+        mailbox: &mut HashMap<[u8; 32], VecDeque<StoredMailboxItem>>,
+        now: u64,
+    ) {
+        mailbox.retain(|_, queue| {
+            queue.retain(|item| item.expires_at_ms > now);
+            !queue.is_empty()
+        });
+    }
+
+    fn handle_mailbox_request(
+        &self,
+        req: MailboxRpcRequest,
+        caller_id: Option<[u8; 32]>,
+    ) -> MailboxRpcResponse {
         let now = now_ms();
         match req {
             MailboxRpcRequest::Deposit {
@@ -419,17 +511,50 @@ impl ServiceStore {
                     ttl_ms.min(MAILBOX_DEFAULT_TTL_MS)
                 };
                 let expires_at_ms = now.saturating_add(bounded_ttl);
+                let sender_id = caller_id.unwrap_or([0u8; 32]);
                 let mut guard = self.data.lock().expect("service store lock poisoned");
+
+                // Önce aynı alıcıya zaten bırakılmış msg_id var mı kontrol et (idempotent).
+                if let Some(queue) = guard.mailbox.get_mut(&recipient_id) {
+                    queue.retain(|item| item.expires_at_ms > now);
+                    if queue.iter().any(|item| item.msg_id == msg_id) {
+                        return MailboxRpcResponse::Stored;
+                    }
+                } else if guard.mailbox.len() >= MAX_MAILBOX_RECIPIENTS {
+                    Self::prune_expired_mailboxes(&mut guard.mailbox, now);
+                    if guard.mailbox.len() >= MAX_MAILBOX_RECIPIENTS {
+                        return MailboxRpcResponse::Error("mailbox capacity reached".to_string());
+                    }
+                }
+
+                // Global bellek/disk bayt kotasını denetle.
+                let mut total_bytes = Self::total_mailbox_bytes(&guard.mailbox);
+                if total_bytes.saturating_add(frame.len()) > MAX_TOTAL_MAILBOX_BYTES {
+                    Self::prune_expired_mailboxes(&mut guard.mailbox, now);
+                    total_bytes = Self::total_mailbox_bytes(&guard.mailbox);
+                    if total_bytes.saturating_add(frame.len()) > MAX_TOTAL_MAILBOX_BYTES {
+                        return MailboxRpcResponse::Error("mailbox storage full".to_string());
+                    }
+                }
+
                 let queue = guard.mailbox.entry(recipient_id).or_default();
-                queue.retain(|item| item.expires_at_ms > now);
-                if queue.iter().any(|item| item.msg_id == msg_id) {
-                    return MailboxRpcResponse::Stored;
+                let sender_count = queue.iter().filter(|it| it.sender_id == sender_id).count();
+                if sender_count >= MAX_MAILBOX_PER_SENDER_PER_RECIPIENT {
+                    if let Some(pos) = queue.iter().position(|it| it.sender_id == sender_id) {
+                        queue.remove(pos);
+                    }
                 }
                 if queue.len() >= MAX_MAILBOX_PER_RECIPIENT {
-                    queue.pop_front();
+                    // Başka göndericilerin meşru mesajlarını asla silme; yalnızca aynı göndericiden düşür.
+                    if let Some(pos) = queue.iter().position(|it| it.sender_id == sender_id) {
+                        queue.remove(pos);
+                    } else {
+                        return MailboxRpcResponse::Error("recipient mailbox full".to_string());
+                    }
                 }
                 queue.push_back(StoredMailboxItem {
                     msg_id,
+                    sender_id,
                     expires_at_ms,
                     frame,
                 });
@@ -497,14 +622,22 @@ impl ServiceStore {
     }
 
     /// Gossip veya `/lucide/sync/1` üzerinden gelen doğrulanmış `@kullanıcıadı` kaydını birleştirir.
-    fn merge_replicated_name(&self, incoming: NameRecord) -> bool {
+    fn merge_replicated_name(&self, incoming: NameRecord, enforce_fresh: bool) -> bool {
         let now = now_ms();
         if incoming.verify(now).is_err() {
+            return false;
+        }
+        if enforce_fresh && now.abs_diff(incoming.registered_at_ms) > NAME_CLOCK_SKEW_MS {
             return false;
         }
         let mut guard = self.data.lock().expect("service store lock poisoned");
         if let Some(existing) = guard.names.get(&incoming.name) {
             if existing.expires_at_ms > now && !Self::record_wins_conflict(&incoming, existing) {
+                return false;
+            }
+        } else if guard.names.len() >= MAX_NAME_RECORDS {
+            guard.names.retain(|_, rec| rec.expires_at_ms > now);
+            if guard.names.len() >= MAX_NAME_RECORDS {
                 return false;
             }
         }
@@ -580,6 +713,7 @@ impl std::fmt::Debug for MailboxProtocolHandler {
 impl ProtocolHandler for MailboxProtocolHandler {
     async fn accept(&self, connection: Connection) -> Result<(), AcceptError> {
         let store = self.0.clone();
+        let caller_id = Some(*connection.remote_id().as_bytes());
         while let Ok((mut send, mut recv)) = connection.accept_bi().await {
             let st = store.clone();
             tokio::spawn(async move {
@@ -587,7 +721,7 @@ impl ProtocolHandler for MailboxProtocolHandler {
                     return;
                 };
                 let response = match postcard::from_bytes::<MailboxRpcRequest>(&raw) {
-                    Ok(req) => st.handle_mailbox_request(req),
+                    Ok(req) => st.handle_mailbox_request(req, caller_id),
                     Err(_) => MailboxRpcResponse::Error("invalid mailbox rpc request".to_string()),
                 };
                 if let Ok(bytes) = postcard::to_allocvec(&response) {
@@ -661,7 +795,7 @@ async fn pull_names_from_peer(endpoint: &Endpoint, store: &ServiceStore, peer: P
     };
     let mut merged = 0usize;
     for rec in records {
-        if store.merge_replicated_name(rec) {
+        if store.merge_replicated_name(rec, false) {
             merged += 1;
         }
     }
@@ -795,6 +929,8 @@ impl LucideServiceNode {
             .map_err(|err| CoreError::Network(format!("node mesh subscribe failed: {err}")))?;
         let (sender, mut receiver) = topic.split();
 
+        let allowed_sync_peers: HashSet<EndpointId> = filtered_peers.iter().copied().collect();
+
         // 1) Yeni tescil edilen `@kullanıcıadı` kayıtlarını anında mesh ağına yayınla.
         let bcast_handle = tokio::spawn(async move {
             while let Some(record) = broadcast_rx.recv().await {
@@ -805,8 +941,8 @@ impl LucideServiceNode {
         });
         tasks.push(bcast_handle);
 
-        // 2) Eş düğümlerden gelen gossip kayıtlarını doğrula + birleştir; yeni komşu
-        //    katıldığında `/lucide/sync/1` ile geçmiş kayıtları da çek.
+        // 2) Eş düğümlerden gelen gossip kayıtlarını doğrula + birleştir; yalnızca güvenilen
+        //    komşu (`--peers`) katıldığında `/lucide/sync/1` ile geçmiş kayıtları çek.
         let recv_store = store.clone();
         let recv_ep = endpoint.clone();
         let recv_handle = tokio::spawn(async move {
@@ -816,10 +952,10 @@ impl LucideServiceNode {
                         if let Ok(MeshMessage::NameUpsert(rec)) =
                             postcard::from_bytes::<MeshMessage>(&msg.content)
                         {
-                            recv_store.merge_replicated_name(rec);
+                            recv_store.merge_replicated_name(rec, true);
                         }
                     }
-                    Ok(GossipEvent::NeighborUp(peer)) => {
+                    Ok(GossipEvent::NeighborUp(peer)) if allowed_sync_peers.contains(&peer) => {
                         let ep = recv_ep.clone();
                         let st = recv_store.clone();
                         tokio::spawn(async move {
@@ -893,11 +1029,29 @@ pub fn load_or_create_node_key(data_dir: &Path) -> Result<SecretKey, CoreError> 
             return Ok(SecretKey::from_bytes(&arr));
         }
     }
-    let mut seed = [0u8; 32];
-    getrandom::fill(&mut seed)
+    let mut seed = Zeroizing::new([0u8; 32]);
+    getrandom::fill(seed.as_mut())
         .map_err(|err| CoreError::Crypto(format!("node key rng failed: {err}")))?;
-    fs::write(&key_path, &seed)
-        .map_err(|err| CoreError::InvalidConfig(format!("node key write failed: {err}")))?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        let mut file = fs::OpenOptions::new()
+            .write(true)
+            .create(true)
+            .truncate(true)
+            .mode(0o600)
+            .open(&key_path)
+            .map_err(|err| CoreError::InvalidConfig(format!("node key create failed: {err}")))?;
+        file.write_all(seed.as_slice())
+            .map_err(|err| CoreError::InvalidConfig(format!("node key write failed: {err}")))?;
+        file.sync_all()
+            .map_err(|err| CoreError::InvalidConfig(format!("node key fsync failed: {err}")))?;
+    }
+    #[cfg(not(unix))]
+    {
+        fs::write(&key_path, seed.as_slice())
+            .map_err(|err| CoreError::InvalidConfig(format!("node key write failed: {err}")))?;
+    }
     Ok(SecretKey::from_bytes(&seed))
 }
 
@@ -968,12 +1122,15 @@ mod tests {
         let msg_id = [0x11u8; 16];
 
         assert!(matches!(
-            store.handle_mailbox_request(MailboxRpcRequest::Deposit {
-                recipient_id: bob_id,
-                msg_id,
-                ttl_ms: 60_000,
-                frame: b"opaque-encrypted-envelope".to_vec(),
-            }),
+            store.handle_mailbox_request(
+                MailboxRpcRequest::Deposit {
+                    recipient_id: bob_id,
+                    msg_id,
+                    ttl_ms: 60_000,
+                    frame: b"opaque-encrypted-envelope".to_vec(),
+                },
+                None,
+            ),
             MailboxRpcResponse::Stored
         ));
 
@@ -981,21 +1138,27 @@ mod tests {
         let ts = now_ms();
         let bad_sig = eve.sign(&mailbox_fetch_signing_bytes(&bob_id, ts)).to_bytes().to_vec();
         assert!(matches!(
-            store.handle_mailbox_request(MailboxRpcRequest::Fetch {
-                recipient_id: bob_id,
-                timestamp_ms: ts,
-                signature: bad_sig,
-            }),
+            store.handle_mailbox_request(
+                MailboxRpcRequest::Fetch {
+                    recipient_id: bob_id,
+                    timestamp_ms: ts,
+                    signature: bad_sig,
+                },
+                None,
+            ),
             MailboxRpcResponse::Error(_)
         ));
 
         // Bob kendi Ed25519 imzasıyla çeker -> 1 opak zarf alır ve kutu boşalır.
         let good_sig = bob.sign(&mailbox_fetch_signing_bytes(&bob_id, ts)).to_bytes().to_vec();
-        match store.handle_mailbox_request(MailboxRpcRequest::Fetch {
-            recipient_id: bob_id,
-            timestamp_ms: ts,
-            signature: good_sig.clone(),
-        }) {
+        match store.handle_mailbox_request(
+            MailboxRpcRequest::Fetch {
+                recipient_id: bob_id,
+                timestamp_ms: ts,
+                signature: good_sig.clone(),
+            },
+            None,
+        ) {
             MailboxRpcResponse::Messages(msgs) => {
                 assert_eq!(msgs.len(), 1);
                 assert_eq!(msgs[0], b"opaque-encrypted-envelope");
@@ -1004,11 +1167,14 @@ mod tests {
         }
 
         // İkinci çekimde kutu artık boştur.
-        match store.handle_mailbox_request(MailboxRpcRequest::Fetch {
-            recipient_id: bob_id,
-            timestamp_ms: ts,
-            signature: good_sig,
-        }) {
+        match store.handle_mailbox_request(
+            MailboxRpcRequest::Fetch {
+                recipient_id: bob_id,
+                timestamp_ms: ts,
+                signature: good_sig,
+            },
+            None,
+        ) {
             MailboxRpcResponse::Messages(msgs) => assert!(msgs.is_empty()),
             other => panic!("expected empty mailbox, got {other:?}"),
         }
@@ -1025,12 +1191,12 @@ mod tests {
 
         // Düğüm A önce Alice sonra Eve alır; Düğüm B önce Eve sonra Alice alır.
         let store_a = ServiceStore::open(None);
-        store_a.merge_replicated_name(rec_alice.clone());
-        store_a.merge_replicated_name(rec_eve.clone());
+        store_a.merge_replicated_name(rec_alice.clone(), true);
+        store_a.merge_replicated_name(rec_eve.clone(), true);
 
         let store_b = ServiceStore::open(None);
-        store_b.merge_replicated_name(rec_eve);
-        store_b.merge_replicated_name(rec_alice);
+        store_b.merge_replicated_name(rec_eve, true);
+        store_b.merge_replicated_name(rec_alice, true);
 
         let res_a = match store_a.handle_name_request(NameRpcRequest::Resolve {
             name: "lucide_mesh".to_string(),
@@ -1047,6 +1213,101 @@ mod tests {
 
         assert_eq!(res_a.owner_id, res_b.owner_id);
         assert_eq!(res_a.signature, res_b.signature);
+    }
+
+    #[test]
+    fn backdated_registration_and_gossip_hijack_are_rejected() {
+        let store = ServiceStore::open(None);
+        let alice = random_signer();
+        let eve = random_signer();
+        let now = now_ms();
+
+        let rec_alice = NameRecord::mint(&alice, "protected", 1, now).expect("mint alice");
+        assert!(matches!(
+            store.handle_name_request(NameRpcRequest::Register(rec_alice)),
+            NameRpcResponse::Registered(_)
+        ));
+
+        let backdated_ms = now.saturating_sub(364 * 24 * 60 * 60 * 1000);
+        let rec_eve = NameRecord::mint(&eve, "protected", 1, backdated_ms).expect("mint eve");
+        assert!(matches!(
+            store.handle_name_request(NameRpcRequest::Register(rec_eve.clone())),
+            NameRpcResponse::Error(_)
+        ));
+        assert!(!store.merge_replicated_name(rec_eve, true));
+
+        match store.handle_name_request(NameRpcRequest::Resolve {
+            name: "protected".to_string(),
+        }) {
+            NameRpcResponse::Resolved(Some(found)) => {
+                assert_eq!(found.owner_id, *alice.public().as_bytes());
+            }
+            other => panic!("expected alice to keep username, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn mailbox_prevents_attacker_evicting_other_senders_messages() {
+        let store = ServiceStore::open(None);
+        let bob = random_signer();
+        let alice = random_signer();
+        let eve = random_signer();
+        let bob_id = *bob.public().as_bytes();
+        let alice_id = *alice.public().as_bytes();
+        let eve_id = *eve.public().as_bytes();
+
+        // Alice meşru bir zarf bırakır.
+        assert!(matches!(
+            store.handle_mailbox_request(
+                MailboxRpcRequest::Deposit {
+                    recipient_id: bob_id,
+                    msg_id: [0xAAu8; 16],
+                    ttl_ms: 60_000,
+                    frame: b"alice-legit".to_vec(),
+                },
+                Some(alice_id),
+            ),
+            MailboxRpcResponse::Stored
+        ));
+
+        // Eve gönderici kotasının üstünde mesaj bırakarak Alice'in mesajını düşürmeye çalışır.
+        for i in 0..(MAX_MAILBOX_PER_SENDER_PER_RECIPIENT + 10) {
+            let mut msg_id = [0u8; 16];
+            msg_id[..8].copy_from_slice(&(i as u64).to_le_bytes());
+            assert!(matches!(
+                store.handle_mailbox_request(
+                    MailboxRpcRequest::Deposit {
+                        recipient_id: bob_id,
+                        msg_id,
+                        ttl_ms: 60_000,
+                        frame: b"eve-spam".to_vec(),
+                    },
+                    Some(eve_id),
+                ),
+                MailboxRpcResponse::Stored
+            ));
+        }
+
+        let ts = now_ms();
+        let sig = bob
+            .sign(&mailbox_fetch_signing_bytes(&bob_id, ts))
+            .to_bytes()
+            .to_vec();
+        match store.handle_mailbox_request(
+            MailboxRpcRequest::Fetch {
+                recipient_id: bob_id,
+                timestamp_ms: ts,
+                signature: sig,
+            },
+            Some(bob_id),
+        ) {
+            MailboxRpcResponse::Messages(msgs) => {
+                assert!(msgs.iter().any(|m| m == b"alice-legit"));
+                let eve_count = msgs.iter().filter(|m| m.as_slice() == b"eve-spam").count();
+                assert_eq!(eve_count, MAX_MAILBOX_PER_SENDER_PER_RECIPIENT);
+            }
+            other => panic!("expected messages, got {other:?}"),
+        }
     }
 
     #[tokio::test]
