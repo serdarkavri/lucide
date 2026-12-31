@@ -1,8 +1,7 @@
 //! Lucide P2P core (`lucide_core`).
 //!
-//! UniFFI `LucideNode` start / account_id / health_check surface plus the raw
-//! JNI `nativePing()` bridge, and real BIP-39 + Ed25519 device identity
-//! (Phase 3.1, see `identity`).
+//! UniFFI `LucideNode` surface, Android `JNI_OnLoad` DNS hook, PQ-Hybrid E2EE,
+//! `iroh` P2P transport, and real BIP-39 + Ed25519 device identity.
 
 pub mod e2ee;
 pub mod ffi;

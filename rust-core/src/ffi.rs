@@ -1,7 +1,7 @@
 //! FFI surface for `lucide_core`.
 //!
-//! UniFFI `LucideNode` (`start`, `account_id`, `health_check`) and the raw JNI
-//! `nativePing()` entry used by `com.lucide.bridge.NativeBridge`.
+//! UniFFI `LucideNode` (`start`, `account_id`, `health_check`, P2P & E2EE) plus
+//! Android `JNI_OnLoad` for `iroh` DNS context installation.
 //! Since Phase 3.1 `account_id()` is the real Ed25519 public key derived from
 //! the BIP-39 mnemonic in `NodeConfig` (see `crate::identity`).
 //! Since Phase 4.1 `start` also binds the live `iroh` QUIC transport
@@ -10,7 +10,8 @@
 
 use chacha20poly1305::aead::{Aead, KeyInit};
 use chacha20poly1305::{ChaCha20Poly1305, Nonce};
-use std::ffi::{c_char, c_void, CString};
+#[cfg(target_os = "android")]
+use std::ffi::c_void;
 use std::sync::Arc;
 use zeroize::Zeroizing;
 
@@ -518,11 +519,6 @@ impl Drop for LucideNode {
     }
 }
 
-/// Raw JNI environment pointer (`JNIEnv*`).
-type JniEnvPtr = *mut *const *const c_void;
-/// Raw JNI object reference (`jstring` / `jclass`).
-type JObjectPtr = *mut c_void;
-
 /// Android: `System.loadLibrary` sırasında JVM tarafından çağrılır.
 ///
 /// `iroh::dns::install_android_jni_context` ile JVM ve uygulama bağlamını
@@ -539,43 +535,6 @@ pub extern "system" fn JNI_OnLoad(
     unsafe { iroh::dns::install_android_jni_context(vm, reserved) };
     // JNI_VERSION_1_6 (0x00010006)
     0x0001_0006
-}
-
-/// JNI table index of `NewStringUTF` in `JNINativeInterface`.
-const JNI_NEW_STRING_UTF_INDEX: usize = 167;
-
-/// JNI entry point for `com.lucide.bridge.NativeBridge.nativePing()`.
-///
-/// # Safety
-/// Called only by the JVM with a valid `JNIEnv*` and class reference.
-#[no_mangle]
-pub unsafe extern "C" fn Java_com_lucide_bridge_NativeBridge_nativePing(
-    env: JniEnvPtr,
-    _class: JObjectPtr,
-) -> JObjectPtr {
-    if env.is_null() {
-        return std::ptr::null_mut();
-    }
-    // SAFETY: `env` is non-null and provided by the JVM; `table` is the
-    // JNINativeInterface function table.
-    let table = unsafe { *env };
-    if table.is_null() {
-        return std::ptr::null_mut();
-    }
-    // SAFETY: Index 167 (`NewStringUTF`) is within the JNI function table.
-    let new_string_utf_ptr = unsafe { *table.add(JNI_NEW_STRING_UTF_INDEX) };
-    if new_string_utf_ptr.is_null() {
-        return std::ptr::null_mut();
-    }
-    let new_string_utf: unsafe extern "C" fn(JniEnvPtr, *const c_char) -> JObjectPtr =
-        unsafe { std::mem::transmute(new_string_utf_ptr) };
-
-    let message = ping_message();
-    let c_message = match CString::new(message) {
-        Ok(value) => value,
-        Err(_) => return std::ptr::null_mut(),
-    };
-    unsafe { new_string_utf(env, c_message.as_ptr()) }
 }
 
 #[cfg(test)]
