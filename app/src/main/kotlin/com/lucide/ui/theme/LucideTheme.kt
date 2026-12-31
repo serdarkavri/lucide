@@ -23,15 +23,15 @@ import androidx.compose.ui.unit.sp
  * Ozgun Lucide koyu gizlilik paleti (Klasik mod ve temel varsayilanlar).
  */
 object LucidePalette {
-    val Background = Color(0xFF0F1115)
-    val Surface = Color(0xFF171A21)
-    val SurfaceVariant = Color(0xFF222733)
-    val Accent = Color(0xFF31F196)
-    val TextPrimary = Color(0xFFF3F5F7)
-    val TextSecondary = Color(0xFF8E97A8)
-    val Outline = Color(0xFF2D3340)
-    val Error = Color(0xFFFF5C6C)
-    val OnAccent = Color(0xFF072016)
+    val Background = Color(0xFF121A22)
+    val Surface = Color(0xFF1C2632)
+    val SurfaceVariant = Color(0xFF222E3B)
+    val Accent = Color(0xFF2FA0F6)
+    val TextPrimary = Color(0xFFF3F6FA)
+    val TextSecondary = Color(0xFF7D8E9F)
+    val Outline = Color(0xFF273444)
+    val Error = Color(0xFFF24865)
+    val OnAccent = Color(0xFFFFFFFF)
 }
 
 private val LucideTypography = Typography(
@@ -202,7 +202,7 @@ private fun colorSchemeFromTokens(tokens: LucideStyleTokens): ColorScheme = dark
 @Composable
 fun LucideTheme(
     uiStyle: LucideUiStyle = LucideUiStyle.LIQUID_GLASS,
-    expressiveAccent: LucideExpressiveAccent = LucideExpressiveAccent.EMERALD,
+    expressiveAccent: LucideExpressiveAccent = LucideExpressiveAccent.AZURE,
     content: @Composable () -> Unit,
 ) {
     val context = LocalContext.current
@@ -223,10 +223,10 @@ fun LucideTheme(
     }
     val resolvedSurfaceBase = when {
         dynamicScheme != null -> dynamicScheme.background
-        expressiveAccent == LucideExpressiveAccent.ROSE && uiStyle != LucideUiStyle.CLASSIC -> Color(0xFF1A1215)
-        uiStyle == LucideUiStyle.MATERIAL_3_EXPRESSIVE -> Color(0xFF111319)
-        uiStyle == LucideUiStyle.MATERIAL_3_EXPRESSIVE_PLUS -> Color(0xFF0E1016)
-        else -> Color(0xFF090B10)
+        expressiveAccent == LucideExpressiveAccent.ROSE && uiStyle != LucideUiStyle.CLASSIC -> Color(0xFF1A1418)
+        uiStyle == LucideUiStyle.MATERIAL_3_EXPRESSIVE -> Color(0xFF131B24)
+        uiStyle == LucideUiStyle.MATERIAL_3_EXPRESSIVE_PLUS -> Color(0xFF111922)
+        else -> Color(0xFF121A22)
     }
 
     val tokens = remember(uiStyle, resolvedAccent, resolvedSurfaceBase) {
