@@ -106,6 +106,7 @@ data class AppUiState(
     val restoreError: String? = null,
     val restoreSuccess: Boolean = false,
     val secureScreenEnabled: Boolean = true,
+    val incognitoKeyboardEnabled: Boolean = true,
     val presenceEnabled: Boolean = true,
     val uiStyle: LucideUiStyle = LucideUiStyle.LIQUID_GLASS,
     val expressiveAccent: LucideExpressiveAccent = LucideExpressiveAccent.AZURE,
@@ -199,6 +200,7 @@ class AppViewModel(private val application: Application) : ViewModel() {
     private val _uiState = MutableStateFlow(
         AppUiState(
             secureScreenEnabled = settingsStore.loadSecureScreen(),
+            incognitoKeyboardEnabled = settingsStore.loadIncognitoKeyboard(),
             presenceEnabled = settingsStore.loadPresence(),
             uiStyle = settingsStore.loadUiStyle(),
             expressiveAccent = settingsStore.loadExpressiveAccent(),
@@ -735,6 +737,13 @@ class AppViewModel(private val application: Application) : ViewModel() {
         if (_uiState.value.secureScreenEnabled == enabled) return
         settingsStore.saveSecureScreen(enabled)
         _uiState.update { it.copy(secureScreenEnabled = enabled) }
+    }
+
+    /** Faz 11: Klavyenin kelime ogrenmesini (IME_FLAG_NO_PERSONALIZED_LEARNING) acar/kapatir. */
+    fun setIncognitoKeyboardEnabled(enabled: Boolean) {
+        if (_uiState.value.incognitoKeyboardEnabled == enabled) return
+        settingsStore.saveIncognitoKeyboard(enabled)
+        _uiState.update { it.copy(incognitoKeyboardEnabled = enabled) }
     }
 
     /** Faz 7.2: Yazıyor göstergesi ve canlı çevrimiçi durum paylaşımını açar/kapatır. */

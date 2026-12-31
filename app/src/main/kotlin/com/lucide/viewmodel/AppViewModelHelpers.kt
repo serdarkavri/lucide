@@ -24,6 +24,11 @@ internal class AppSettingsStore(private val prefs: SharedPreferences) {
         prefs.edit().putBoolean(KEY_SECURE_SCREEN, enabled).apply()
     }
 
+    fun loadIncognitoKeyboard(): Boolean = prefs.getBoolean(KEY_INCOGNITO_KEYBOARD, true)
+    fun saveIncognitoKeyboard(enabled: Boolean) {
+        prefs.edit().putBoolean(KEY_INCOGNITO_KEYBOARD, enabled).apply()
+    }
+
     fun loadPresence(): Boolean = prefs.getBoolean(KEY_PRESENCE_ENABLED, true)
     fun savePresence(enabled: Boolean) {
         prefs.edit().putBoolean(KEY_PRESENCE_ENABLED, enabled).apply()
@@ -82,6 +87,7 @@ internal class AppSettingsStore(private val prefs: SharedPreferences) {
     companion object {
         const val PREFS_NAME = "lucide_prefs"
         private const val KEY_SECURE_SCREEN = "secure_screen_enabled"
+        private const val KEY_INCOGNITO_KEYBOARD = "incognito_keyboard_enabled"
         private const val KEY_PRESENCE_ENABLED = "presence_enabled"
         private const val KEY_UI_STYLE = "ui_style"
         private const val KEY_EXPRESSIVE_ACCENT = "expressive_accent"
