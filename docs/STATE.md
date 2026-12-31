@@ -19,11 +19,12 @@
 ## Çalışan Bileşenler
 - Rust: `cargo clippy --locked --all-targets -- -D warnings` → **0 hata, 0 uyarı**
 - Rust: `cargo test --locked -- --test-threads=4` → **52 passed; 0 failed**
-- GitHub: `serdarkavri/lucide` (`origin/main`), son yeşil CI run: `52460515420` (`5fdd05d`, `v0.1.47`)
+- Android: CI `:app:testDebugUnitTest` + imzalı APK (`arm64-v8a`) yeşil
+- GitHub: `serdarkavri/lucide` (`origin/main`), son yeşil CI run: `53026243355` (`23e5d53`, release `v0.1.48`, 3/3 job yeşil)
 
 ## Açık Riskler / Gelecek İşler
 - Lokal ortamda Gradle `8.8` < AGP `8.13.2` (Kotlin derleme + `:app:testDebugUnitTest` CI Gradle `8.14.3` ile doğrulanır).
 - `NativeBridge.java` ileride kaldırılabilir; `openmls` grup yükseltmesi ve `IME_FLAG_NO_PERSONALIZED_LEARNING` klavye bayrağı gelecek iyileştirmeler arasındadır.
 
 ## Sıradaki Tek Görev
-- Faz 10 push'unun GitHub Actions CI (`:app:testDebugUnitTest` + APK) sonucunu doğrula (`DeepSeek V4.1 Flash | Effort: Max`).
+- `Lucide v0.1.48` APK üzerinde yeni 4 sekmeli Nagram X arayüzünü cihazda test et; gerekirse ince ayarları veya `IME_FLAG_NO_PERSONALIZED_LEARNING` / `openmls` adımını başlat (`DeepSeek V4.1 Flash | Effort: Max`).
