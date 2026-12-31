@@ -18,12 +18,12 @@
 ## Çalışan Bileşenler
 - Rust: `cargo clippy --locked --all-targets -- -D warnings` → **0 hata, 0 uyarı**
 - Rust: `cargo test --locked -- --test-threads=4` → **52 passed; 0 failed**
-- Android: CI `:app:testDebugUnitTest` + imzalı APK (`arm64-v8a`) doğrulanıyor
-- GitHub: `serdarkavri/lucide` (`origin/main`), önceki yeşil CI: `53026243355` (`v0.1.48`)
+- Android: CI `:app:testDebugUnitTest` + imzalı APK (`arm64-v8a`) yeşil
+- GitHub: `serdarkavri/lucide` (`origin/main`), son yeşil CI run: `53029656106` (`59744f1`, release `v0.1.49`, 3/3 job yeşil)
 
 ## Açık Riskler / Gelecek İşler
 - Lokal ortamda Gradle `8.8` < AGP `8.13.2` (Kotlin derleme + `:app:testDebugUnitTest` CI Gradle `8.14.3` ile doğrulanır).
-- İleride isteğe bağlı: `openmls` grup E2EE yükseltmesi, `ChatScreen` mesaj balon renklerinin Nagram X `#2FA0F6` / `#1C2632` paletine tam uyumu.
+- İleride isteğe bağlı: `ChatScreen` mesaj balon renklerinin Nagram X `#2FA0F6` / `#1C2632` paletine tam uyumu veya `openmls` grup E2EE yükseltmesi.
 
 ## Sıradaki Tek Görev
-- Faz 11 CI koşusu yeşil olunca cihazda Gizli Klavye + yeni `ChatScreen` üst çubuğunu test et; ardından `openmls` veya sohbet balon palet uyumuna geç (`DeepSeek V4.1 Flash | Effort: Max`).
+- `Lucide v0.1.49` APK'da Gizli Klavye ve `ChatScreen` avatar üst çubuğunu doğrula; ardından `ChatScreen` Nagram X balon teması veya `openmls` grup E2EE yükseltmesine geç (`DeepSeek V4.1 Flash | Effort: Max`).
