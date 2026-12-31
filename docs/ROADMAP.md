@@ -141,3 +141,8 @@
 - [x] Kotlin JVM birim testleri (`junit` + `org.json`): `LocalChatStoreTest`, `EncryptedMediaStoreTest`, `AppLockStoreTest` + CI `:app:testDebugUnitTest` kapısı
 - [x] Tam arayüz yenileme (Nagram X koyu arduvaz `#121A22` + `#2FA0F6` + 4 sekmeli yüzen cam alt çubuk): `ChatListScreen`, yeni `ContactsScreen`, gruplanmış `SettingsScreen`, yeni `ProfileScreen` ve tüm ekranlarda sıfır sabit `LucidePalette.*` (`LocalLucideTokens`)
 
+## Faz 11 — Gizli Klavye, FFI Temizliği & Sohbet Üst Çubuk Cilası (TAMAMLANDI)
+- [x] Kullanılmayan `NativeBridge.java` ve ham `unsafe` JNI `nativePing` kodu kaldırıldı (`rust-core/src/ffi.rs` içinde yalnızca Android DNS için zorunlu `JNI_OnLoad` kaldı)
+- [x] Global Gizli Klavye (`EditorInfo.IME_FLAG_NO_PERSONALIZED_LEARNING`): `MainActivity` `IncognitoKeyboardHost` (`InterceptPlatformTextInput`) varsayılan açık + Ayarlar → **Gizlilik ve Güvenlik** aç/kapa anahtarı (`AppSettingsStore`)
+- [x] `ChatScreen` üst çubuğuna `38.dp` Nagram X `LucideAvatar` (Kayıtlı Mesajlar rozeti ve çevrimiçi noktası) eklendi
+
