@@ -12,6 +12,7 @@ import com.lucide.bridge.PinVerifyResult
 import com.lucide.data.Chat
 import com.lucide.data.ChatFolder
 import com.lucide.data.ChatKind
+import com.lucide.data.EncryptedMediaStore
 import com.lucide.data.LocalChatStore
 import com.lucide.data.LocalMessage
 import com.lucide.data.LocalState
@@ -92,6 +93,7 @@ data class AppUiState(
     val onboardingSeen: Boolean = false,
     val onboardingVisible: Boolean = false,
     val settingsVisible: Boolean = false,
+    val mainTab: MainTab = MainTab.CHATS,
     val chats: List<Chat> = emptyList(),
     val messages: List<LocalMessage> = emptyList(),
     val activeChatId: String? = null,
@@ -106,7 +108,7 @@ data class AppUiState(
     val secureScreenEnabled: Boolean = true,
     val presenceEnabled: Boolean = true,
     val uiStyle: LucideUiStyle = LucideUiStyle.LIQUID_GLASS,
-    val expressiveAccent: LucideExpressiveAccent = LucideExpressiveAccent.EMERALD,
+    val expressiveAccent: LucideExpressiveAccent = LucideExpressiveAccent.AZURE,
     val notificationsEnabled: Boolean = true,
     val notificationPreviewEnabled: Boolean = false,
     val appLockEnabled: Boolean = false,
@@ -154,6 +156,7 @@ fun AppUiState.visibleChats(): List<Chat> {
 class AppViewModel(private val application: Application) : ViewModel() {
     private val keyStore = HardwareKeyStore(application)
     private val store = LocalChatStore(application.filesDir)
+    private val mediaStore = EncryptedMediaStore(application.filesDir, application.cacheDir)
     private val dataDir: String = application.filesDir.absolutePath
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private val nodeLock = Any()
@@ -189,35 +192,23 @@ class AppViewModel(private val application: Application) : ViewModel() {
     @Volatile
     private var pendingNotificationChatId: String? = null
 
-    private val settingsPrefs =
-        application.getSharedPreferences(SETTINGS_PREFS, Context.MODE_PRIVATE)
+    private val settingsStore = AppSettingsStore(
+        application.getSharedPreferences(AppSettingsStore.PREFS_NAME, Context.MODE_PRIVATE),
+    )
 
     private val _uiState = MutableStateFlow(
         AppUiState(
-            secureScreenEnabled = settingsPrefs.getBoolean(KEY_SECURE_SCREEN, true),
-            presenceEnabled = settingsPrefs.getBoolean(KEY_PRESENCE_ENABLED, true),
-            uiStyle = settingsPrefs.getString(KEY_UI_STYLE, null)
-                ?.let { runCatching { LucideUiStyle.valueOf(it) }.getOrNull() }
-                ?: LucideUiStyle.LIQUID_GLASS,
-            expressiveAccent = settingsPrefs.getString(KEY_EXPRESSIVE_ACCENT, null)
-                ?.let { runCatching { LucideExpressiveAccent.valueOf(it) }.getOrNull() }
-                ?: LucideExpressiveAccent.EMERALD,
-            notificationsEnabled = settingsPrefs.getBoolean(KEY_NOTIFICATIONS_ENABLED, true),
-            notificationPreviewEnabled = settingsPrefs.getBoolean(KEY_NOTIFICATION_PREVIEW, false),
+            secureScreenEnabled = settingsStore.loadSecureScreen(),
+            presenceEnabled = settingsStore.loadPresence(),
+            uiStyle = settingsStore.loadUiStyle(),
+            expressiveAccent = settingsStore.loadExpressiveAccent(),
+            notificationsEnabled = settingsStore.loadNotificationsEnabled(),
+            notificationPreviewEnabled = settingsStore.loadNotificationPreviewEnabled(),
             appLockEnabled = AppLockStore.isPinConfigured(application),
             appLocked = AppLockStore.isPinConfigured(application),
-            transportMode = settingsPrefs.getString(KEY_TRANSPORT_MODE, null)
-                ?.let { runCatching { TransportMode.valueOf(it) }.getOrNull() }
-                ?: TransportMode.DIRECT_P2P,
-            serviceNodes = settingsPrefs.getString(KEY_SERVICE_NODES, "")
-                .orEmpty()
-                .split(',')
-                .map { it.trim().lowercase() }
-                .filter { ACCOUNT_ID_REGEX.matches(it) }
-                .distinct(),
-            registeredUsername = settingsPrefs.getString(KEY_REGISTERED_USERNAME, null)
-                ?.trim()
-                ?.takeIf { it.isNotEmpty() },
+            transportMode = settingsStore.loadTransportMode(),
+            serviceNodes = settingsStore.loadServiceNodes(),
+            registeredUsername = settingsStore.loadRegisteredUsername(),
         ),
     )
     val uiState: StateFlow<AppUiState> = _uiState.asStateFlow()
@@ -334,6 +325,7 @@ class AppViewModel(private val application: Application) : ViewModel() {
                 cleanupAttachmentFiles(expiredAtBoot, loaded.messages)
             }
             pruneStaleBlobs()
+            scope.launch(Dispatchers.IO) { mediaStore.cleanupPreviewCache() }
             _uiState.update { state ->
                 val firstBoot = !state.initialized
                 val onboardingSeen = loaded.onboardingSeen || state.onboardingSeen
@@ -468,6 +460,11 @@ class AppViewModel(private val application: Application) : ViewModel() {
                 val ttlSec = event.ttlSec.toInt().coerceAtLeast(0)
                 val ts = event.timestampMs.toLong().takeIf { it > 0L } ?: System.currentTimeMillis()
                 val waveform = event.waveform.map { (it.toInt() and 0xFF).coerceIn(0, 100) }
+                val storedPath = withContext(Dispatchers.IO) {
+                    runCatching {
+                        mediaStore.encryptInPlace(event.filePath) { plain -> encryptLocalData(plain) }
+                    }.getOrDefault(event.filePath)
+                }
                 val incoming = LocalMessage(
                     id = localId,
                     chatId = chat.id,
@@ -479,7 +476,7 @@ class AppViewModel(private val application: Application) : ViewModel() {
                     expiresAtMs = if (ttlSec > 0) ts + ttlSec * 1000L else null,
                     status = MessageStatus.DELIVERED,
                     remoteMsgId = event.msgId,
-                    attachmentPath = event.filePath,
+                    attachmentPath = storedPath,
                     attachmentName = event.fileName,
                     attachmentMime = event.mime,
                     attachmentSize = event.sizeBytes.toLong().coerceAtLeast(0L),
@@ -728,47 +725,53 @@ class AppViewModel(private val application: Application) : ViewModel() {
         }
     }
 
+    fun decryptMediaBytes(path: String): ByteArray? =
+        mediaStore.decryptBytes(path) { ciphertext -> decryptLocalData(ciphertext) }
+
+    fun resolvePlayableMediaFile(path: String): File? =
+        mediaStore.decryptToTempFile(path) { ciphertext -> decryptLocalData(ciphertext) }
+
     fun setSecureScreenEnabled(enabled: Boolean) {
         if (_uiState.value.secureScreenEnabled == enabled) return
-        settingsPrefs.edit().putBoolean(KEY_SECURE_SCREEN, enabled).apply()
+        settingsStore.saveSecureScreen(enabled)
         _uiState.update { it.copy(secureScreenEnabled = enabled) }
     }
 
     /** Faz 7.2: Yazıyor göstergesi ve canlı çevrimiçi durum paylaşımını açar/kapatır. */
     fun setPresenceEnabled(enabled: Boolean) {
         if (_uiState.value.presenceEnabled == enabled) return
-        settingsPrefs.edit().putBoolean(KEY_PRESENCE_ENABLED, enabled).apply()
+        settingsStore.savePresence(enabled)
         if (!enabled) {
             stopOutboundTyping()
         }
         _uiState.update { it.copy(presenceEnabled = enabled) }
     }
 
-    /** UpChord esinli arayuz tasarim stilini canli olarak degistirir. */
+    /** UpChord / Nagram esinli arayuz tasarim stilini canli olarak degistirir. */
     fun setUiStyle(style: LucideUiStyle) {
         if (_uiState.value.uiStyle == style) return
-        settingsPrefs.edit().putString(KEY_UI_STYLE, style.name).apply()
+        settingsStore.saveUiStyle(style)
         _uiState.update { it.copy(uiStyle = style) }
     }
 
     /** Liquid Glass / Material 3 Expressive(+) vurgu rengini canli olarak degistirir. */
     fun setExpressiveAccent(accent: LucideExpressiveAccent) {
         if (_uiState.value.expressiveAccent == accent) return
-        settingsPrefs.edit().putString(KEY_EXPRESSIVE_ACCENT, accent.name).apply()
+        settingsStore.saveExpressiveAccent(accent)
         _uiState.update { it.copy(expressiveAccent = accent) }
     }
 
     /** Faz 7.3: Yerel P2P mesaj bildirimlerini açar/kapatır. */
     fun setNotificationsEnabled(enabled: Boolean) {
         if (_uiState.value.notificationsEnabled == enabled) return
-        settingsPrefs.edit().putBoolean(KEY_NOTIFICATIONS_ENABLED, enabled).apply()
+        settingsStore.saveNotificationsEnabled(enabled)
         _uiState.update { it.copy(notificationsEnabled = enabled) }
     }
 
     /** Faz 7.3: Bildirimlerde düz metin mesaj önizlemesini açar/kapatır (kilit ekranı her zaman gizli). */
     fun setNotificationPreviewEnabled(enabled: Boolean) {
         if (_uiState.value.notificationPreviewEnabled == enabled) return
-        settingsPrefs.edit().putBoolean(KEY_NOTIFICATION_PREVIEW, enabled).apply()
+        settingsStore.saveNotificationPreviewEnabled(enabled)
         _uiState.update { it.copy(notificationPreviewEnabled = enabled) }
     }
 
@@ -1107,7 +1110,7 @@ class AppViewModel(private val application: Application) : ViewModel() {
     /** Tasima modunu degistirir: tercihi kaydedip core'u yeni modla yeniden baslatir. */
     fun setTransportMode(mode: TransportMode) {
         if (_uiState.value.transportMode == mode) return
-        settingsPrefs.edit().putString(KEY_TRANSPORT_MODE, mode.name).apply()
+        settingsStore.saveTransportMode(mode)
         _uiState.update { it.copy(transportMode = mode) }
         scope.launch {
             val mnemonic = prepareIdentity()
@@ -1190,12 +1193,22 @@ class AppViewModel(private val application: Application) : ViewModel() {
         _uiState.update { it.copy(settingsVisible = false, onboardingVisible = true) }
     }
 
+    fun selectMainTab(tab: MainTab) {
+        _uiState.update {
+            it.copy(
+                mainTab = tab,
+                settingsVisible = tab == MainTab.SETTINGS,
+                activeChatId = null,
+            )
+        }
+    }
+
     fun openSettings() {
-        _uiState.update { it.copy(settingsVisible = true) }
+        selectMainTab(MainTab.SETTINGS)
     }
 
     fun closeSettings() {
-        _uiState.update { it.copy(settingsVisible = false) }
+        selectMainTab(MainTab.CHATS)
     }
 
     fun onQueryChange(query: String) {
@@ -1535,43 +1548,17 @@ class AppViewModel(private val application: Application) : ViewModel() {
         )
 
     private fun validateNewChat(kind: ChatKind, input: String, state: AppUiState): String? {
-        if (input.isEmpty()) {
-            return when (kind) {
-                ChatKind.CONTACT -> "Account ID gerekli."
-                ChatKind.GROUP -> "Grup adı gerekli."
-                ChatKind.CHANNEL -> "Kanal adı gerekli."
-                ChatKind.SAVED -> "Geçersiz sohbet türü."
+        val ownId = (state.core as? CoreStatus.Ready)?.accountId
+        validateNewChatInput(kind, input, state.chats, ownId)?.let { return it }
+        if (kind == ChatKind.GROUP || kind == ChatKind.CHANNEL) {
+            val duplicate = state.chats.any {
+                it.kind == kind && it.title.equals(input, ignoreCase = true)
+            }
+            if (duplicate) {
+                return if (kind == ChatKind.GROUP) "Bu isimde bir grup zaten var." else "Bu isimde bir kanal zaten var."
             }
         }
-        return when (kind) {
-            ChatKind.CONTACT -> {
-                if (!ACCOUNT_ID_REGEX.matches(input)) {
-                    return "Account ID 64 karakter hexadecimal olmalı."
-                }
-                val normalized = input.lowercase()
-                val ownId = (state.core as? CoreStatus.Ready)?.accountId
-                if (ownId != null && normalized.equals(ownId, ignoreCase = true)) {
-                    return "Bu sizin Account ID'niz. Kendi notlarınız için Kayıtlı Mesajlar kullanılır."
-                }
-                val duplicate = state.chats.any {
-                    it.kind == ChatKind.CONTACT &&
-                        it.accountId?.equals(normalized, ignoreCase = true) == true
-                }
-                if (duplicate) "Bu Account ID zaten kişilerde kayıtlı." else null
-            }
-            ChatKind.GROUP, ChatKind.CHANNEL -> {
-                if (input.length > 64) return "Ad en fazla 64 karakter olabilir."
-                val duplicate = state.chats.any {
-                    it.kind == kind && it.title.equals(input, ignoreCase = true)
-                }
-                if (duplicate) {
-                    if (kind == ChatKind.GROUP) "Bu isimde bir grup zaten var." else "Bu isimde bir kanal zaten var."
-                } else {
-                    null
-                }
-            }
-            ChatKind.SAVED -> "Geçersiz sohbet türü."
-        }
+        return null
     }
 
     private fun buildChat(kind: ChatKind, input: String): Chat {
@@ -1780,8 +1767,8 @@ class AppViewModel(private val application: Application) : ViewModel() {
             _uiState.update { it.copy(mailboxSyncMessage = "Geçersiz Servis Düğümü ID'si (64 hex olmalı).") }
             return
         }
-        val updated = (_uiState.value.serviceNodes + normalized).distinct()
-        settingsPrefs.edit().putString(KEY_SERVICE_NODES, updated.joinToString(",")).apply()
+        val updated = normalizeServiceNodeIds(_uiState.value.serviceNodes + normalized)
+        settingsStore.saveServiceNodes(updated)
         _uiState.update { it.copy(serviceNodes = updated, mailboxSyncMessage = "Servis düğümü eklendi.") }
         scope.launch(Dispatchers.IO) {
             val active = synchronized(nodeLock) { node } ?: return@launch
@@ -1793,7 +1780,7 @@ class AppViewModel(private val application: Application) : ViewModel() {
     /** Faz 6.2: Kayitli bir servis dugumunu listeden kaldirir. */
     fun removeServiceNode(nodeId: String) {
         val updated = _uiState.value.serviceNodes.filterNot { it.equals(nodeId, ignoreCase = true) }
-        settingsPrefs.edit().putString(KEY_SERVICE_NODES, updated.joinToString(",")).apply()
+        settingsStore.saveServiceNodes(updated)
         _uiState.update { it.copy(serviceNodes = updated, mailboxSyncMessage = null) }
         scope.launch(Dispatchers.IO) {
             val active = synchronized(nodeLock) { node } ?: return@launch
@@ -1822,7 +1809,7 @@ class AppViewModel(private val application: Application) : ViewModel() {
                 }
             }
             outcome.onSuccess { record ->
-                settingsPrefs.edit().putString(KEY_REGISTERED_USERNAME, record.name).apply()
+                settingsStore.saveRegisteredUsername(record.name)
                 updateDisplayName(record.name)
                 _uiState.update {
                     it.copy(
@@ -1912,7 +1899,7 @@ class AppViewModel(private val application: Application) : ViewModel() {
         dispatchMessage(chat, message)
     }
 
-    /** Faz 5.2b: Fotograf, dosya veya sesli notu yerel kaydedip `/lucide/blobs/1` ile gonderir. */
+    /** Faz 5.2b / 10: Fotograf, dosya veya sesli notu diskte sifreli kaydedip `/lucide/blobs/1` ile gonderir. */
     fun sendAttachment(
         chatId: String,
         filePath: String,
@@ -1924,41 +1911,50 @@ class AppViewModel(private val application: Application) : ViewModel() {
         caption: String = "",
         replyToId: String? = null,
     ) {
-        val current = _uiState.value
-        val chat = current.chats.firstOrNull { it.id == chatId } ?: return
+        val initial = _uiState.value
+        val chat = initial.chats.firstOrNull { it.id == chatId } ?: return
         if (chat.kind == ChatKind.GROUP || chat.kind == ChatKind.CHANNEL) {
             _uiState.update {
                 it.copy(sendError = "Medya ve sesli not aktarımı şu an 1-1 PQ-E2EE sohbetlerde desteklenir.")
             }
             return
         }
-        val now = System.currentTimeMillis()
-        val ttlSec = chat.ttlSec
-        val validReplyToId = replyToId?.takeIf { targetId ->
-            current.messages.any { it.id == targetId && it.chatId == chatId }
+        scope.launch {
+            val storedPath = withContext(Dispatchers.IO) {
+                runCatching {
+                    mediaStore.encryptInPlace(filePath) { plain -> encryptLocalData(plain) }
+                }.getOrDefault(filePath)
+            }
+            val current = _uiState.value
+            val latestChat = current.chats.firstOrNull { it.id == chatId } ?: return@launch
+            val now = System.currentTimeMillis()
+            val ttlSec = latestChat.ttlSec
+            val validReplyToId = replyToId?.takeIf { targetId ->
+                current.messages.any { it.id == targetId && it.chatId == chatId }
+            }
+            val message = LocalMessage(
+                id = UUID.randomUUID().toString(),
+                chatId = chatId,
+                senderId = currentSenderId(),
+                body = caption.trim(),
+                timestampMs = now,
+                replyToId = validReplyToId,
+                ttlSec = ttlSec,
+                expiresAtMs = if (ttlSec > 0) now + ttlSec * 1000L else null,
+                status = if (latestChat.kind == ChatKind.SAVED) MessageStatus.LOCAL_SAVED else MessageStatus.QUEUED,
+                attachmentPath = storedPath,
+                attachmentName = fileName,
+                attachmentMime = mime,
+                attachmentSize = sizeBytes,
+                voiceDurationMs = durationMs,
+                voiceWaveform = waveform,
+            )
+            val messages = current.messages + message
+            val chats = LocalChatStore.refreshChatPreviews(current.chats, messages)
+            _uiState.update { it.copy(messages = messages, chats = chats, sendError = null) }
+            persistCurrent()
+            dispatchMessage(latestChat, message)
         }
-        val message = LocalMessage(
-            id = UUID.randomUUID().toString(),
-            chatId = chatId,
-            senderId = currentSenderId(),
-            body = caption.trim(),
-            timestampMs = now,
-            replyToId = validReplyToId,
-            ttlSec = ttlSec,
-            expiresAtMs = if (ttlSec > 0) now + ttlSec * 1000L else null,
-            status = if (chat.kind == ChatKind.SAVED) MessageStatus.LOCAL_SAVED else MessageStatus.QUEUED,
-            attachmentPath = filePath,
-            attachmentName = fileName,
-            attachmentMime = mime,
-            attachmentSize = sizeBytes,
-            voiceDurationMs = durationMs,
-            voiceWaveform = waveform,
-        )
-        val messages = current.messages + message
-        val chats = LocalChatStore.refreshChatPreviews(current.chats, messages)
-        _uiState.update { it.copy(messages = messages, chats = chats, sendError = null) }
-        persistCurrent()
-        dispatchMessage(chat, message)
     }
 
     /** Kuyrukta bekleyen tek bir giden mesaji yeniden gondermeyi dener. */
@@ -2005,17 +2001,27 @@ class AppViewModel(private val application: Application) : ViewModel() {
                                 val active = synchronized(nodeLock) { node }
                                     ?: throw IllegalStateException("Core hazır değil")
                                 if (message.attachmentPath != null) {
-                                    active.sendBlob(
-                                        peerId = peerId,
-                                        filePath = message.attachmentPath,
-                                        fileName = message.attachmentName ?: "dosya.bin",
-                                        mime = message.attachmentMime ?: "application/octet-stream",
-                                        durationMs = message.voiceDurationMs.toUInt(),
-                                        waveform = message.voiceWaveform.map { it.coerceIn(0, 100).toByte() }.toByteArray(),
-                                        caption = message.body,
-                                        replyTo = remoteReplyTo,
-                                        ttlSec = message.ttlSec.toUInt(),
-                                    )
+                                    val resolved = mediaStore.decryptToTempFile(message.attachmentPath) { cipher ->
+                                        decryptLocalData(cipher)
+                                    } ?: throw IllegalStateException("Şifreli medya dosyası açılamadı")
+                                    val isEphemeral = resolved.absolutePath != message.attachmentPath
+                                    try {
+                                        active.sendBlob(
+                                            peerId = peerId,
+                                            filePath = resolved.absolutePath,
+                                            fileName = message.attachmentName ?: "dosya.bin",
+                                            mime = message.attachmentMime ?: "application/octet-stream",
+                                            durationMs = message.voiceDurationMs.toUInt(),
+                                            waveform = message.voiceWaveform.map { it.coerceIn(0, 100).toByte() }.toByteArray(),
+                                            caption = message.body,
+                                            replyTo = remoteReplyTo,
+                                            ttlSec = message.ttlSec.toUInt(),
+                                        )
+                                    } finally {
+                                        if (isEphemeral) {
+                                            runCatching { resolved.delete() }
+                                        }
+                                    }
                                 } else {
                                     active.sendText(peerId, message.body, remoteReplyTo, message.ttlSec.toUInt())
                                 }
@@ -2074,19 +2080,7 @@ class AppViewModel(private val application: Application) : ViewModel() {
         }
     }
 
-    private fun formatSendError(error: Throwable): String {
-        val raw = (error.message ?: error.javaClass.simpleName)
-            .replace('\n', ' ')
-            .trim()
-        return when {
-            raw.contains("timed out", ignoreCase = true) ->
-                "İletim zaman aşımına uğradı — karşı cihaz çevrimdışı veya uygulama kapalı olabilir."
-            raw.contains("only the channel owner", ignoreCase = true) ->
-                "Yalnızca kanal sahibi yayın yapabilir."
-            raw.length > 140 -> raw.take(140) + "…"
-            else -> raw
-        }
-    }
+    private fun formatSendError(error: Throwable): String = formatSendErrorMessage(error)
 
     /** DeliveryAck sonrasi mesaji DELIVERED (tek tik) durumuna gecirir; READ'i geri almaz. */
     private fun markMessageDelivered(messageId: String, remoteId: String? = null) {
@@ -2391,39 +2385,18 @@ class AppViewModel(private val application: Application) : ViewModel() {
     /** Silinen veya suresi dolan mesajlara ait `filesDir/media/` dosyalarini guvenlice temizler. */
     private fun cleanupAttachmentFiles(removed: List<LocalMessage>, remaining: List<LocalMessage>) {
         if (removed.isEmpty()) return
-        val pathsToConsider = removed.mapNotNull { it.attachmentPath?.takeIf(String::isNotBlank) }.toSet()
-        if (pathsToConsider.isEmpty()) return
-        val stillReferenced = remaining.mapNotNull { it.attachmentPath?.takeIf(String::isNotBlank) }.toSet()
-        val candidates = pathsToConsider - stillReferenced
-        if (candidates.isEmpty()) return
+        val removedPaths = removed.mapNotNull { it.attachmentPath?.takeIf(String::isNotBlank) }.toSet()
+        if (removedPaths.isEmpty()) return
+        val remainingPaths = remaining.mapNotNull { it.attachmentPath?.takeIf(String::isNotBlank) }.toSet()
         scope.launch(Dispatchers.IO) {
-            val mediaRoot = runCatching { File(application.filesDir, "media").canonicalFile }.getOrNull()
-                ?: return@launch
-            val mediaPrefix = mediaRoot.path + File.separator
-            candidates.forEach { rawPath ->
-                runCatching {
-                    val file = File(rawPath).canonicalFile
-                    if (file.path.startsWith(mediaPrefix) && file.isFile) {
-                        file.delete()
-                    }
-                }
-            }
+            mediaStore.deleteUnreferencedMedia(removedPaths, remainingPaths)
         }
     }
 
     /** 24 saatten eski sifreli `/lucide/blobs/1` onbellek dosyalarini temizler. */
     private fun pruneStaleBlobs() {
         scope.launch(Dispatchers.IO) {
-            val blobsDir = File(application.filesDir, "blobs")
-            if (!blobsDir.isDirectory) return@launch
-            val cutoff = System.currentTimeMillis() - BLOB_CACHE_TTL_MS
-            runCatching {
-                blobsDir.listFiles()?.forEach { file ->
-                    if (file.isFile && file.lastModified() < cutoff) {
-                        file.delete()
-                    }
-                }
-            }
+            mediaStore.pruneStaleBlobs(BLOB_CACHE_TTL_MS)
         }
     }
 
@@ -2481,6 +2454,7 @@ class AppViewModel(private val application: Application) : ViewModel() {
         closed = true
         persistExecutor.shutdown()
         runCatching { persistExecutor.awaitTermination(250, TimeUnit.MILLISECONDS) }
+        mediaStore.cleanupPreviewCache()
         P2PForegroundService.setNetworkChangeListener(null)
         closeNode()
         runCatching { P2PForegroundService.stop(application) }
@@ -2489,17 +2463,7 @@ class AppViewModel(private val application: Application) : ViewModel() {
     }
 
     companion object {
-        private const val SETTINGS_PREFS = "lucide_prefs"
-        private const val KEY_SECURE_SCREEN = "secure_screen_enabled"
-        private const val KEY_PRESENCE_ENABLED = "presence_enabled"
-        private const val KEY_UI_STYLE = "ui_style"
-        private const val KEY_EXPRESSIVE_ACCENT = "expressive_accent"
-        private const val KEY_NOTIFICATIONS_ENABLED = "notifications_enabled"
-        private const val KEY_NOTIFICATION_PREVIEW = "notification_preview_enabled"
-        private const val KEY_TRANSPORT_MODE = "transport_mode"
-        private const val KEY_SERVICE_NODES = "service_nodes"
-        private const val KEY_REGISTERED_USERNAME = "registered_username"
         private const val BLOB_CACHE_TTL_MS = 24L * 60L * 60L * 1000L
-        private val ACCOUNT_ID_REGEX = Regex("^[0-9a-fA-F]{64}$")
+        private val ACCOUNT_ID_REGEX = AppSettingsStore.ACCOUNT_ID_REGEX
     }
 }
