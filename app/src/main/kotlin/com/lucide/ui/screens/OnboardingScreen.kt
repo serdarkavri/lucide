@@ -55,7 +55,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.lucide.data.LocalChatStore
 import com.lucide.ui.theme.LucideIcons
-import com.lucide.ui.theme.LucidePalette
+import com.lucide.ui.theme.LocalLucideTokens
 import com.lucide.viewmodel.CoreStatus
 import kotlinx.coroutines.delay
 
@@ -72,6 +72,7 @@ fun OnboardingScreen(
     onContinue: () -> Unit,
     onRetry: () -> Unit,
 ) {
+    val tokens = LocalLucideTokens.current
     val context = LocalContext.current
     var copied by remember { mutableStateOf(false) }
     val ready = core as? CoreStatus.Ready
@@ -83,7 +84,7 @@ fun OnboardingScreen(
         }
     }
 
-    Surface(modifier = Modifier.fillMaxSize(), color = LucidePalette.Background) {
+    Surface(modifier = Modifier.fillMaxSize(), color = tokens.background) {
         Column(
             modifier = Modifier
                 .fillMaxSize()
@@ -101,20 +102,20 @@ fun OnboardingScreen(
                     modifier = Modifier
                         .size(72.dp)
                         .clip(CircleShape)
-                        .background(LucidePalette.SurfaceVariant),
+                        .background(tokens.surfaceVariant),
                     contentAlignment = Alignment.Center,
                 ) {
                     Icon(
                         imageVector = LucideIcons.Lock,
                         contentDescription = null,
-                        tint = LucidePalette.Accent,
+                        tint = tokens.accent,
                         modifier = Modifier.size(32.dp),
                     )
                 }
                 Spacer(Modifier.height(20.dp))
                 Text(
                     text = "Lucide",
-                    color = LucidePalette.TextPrimary,
+                    color = tokens.textPrimary,
                     fontSize = 34.sp,
                     fontWeight = FontWeight.Bold,
                     letterSpacing = 0.5.sp,
@@ -122,7 +123,7 @@ fun OnboardingScreen(
                 Spacer(Modifier.height(6.dp))
                 Text(
                     text = "Telefon numarasız, uçtan uca şifreli P2P mesajlaşma.",
-                    color = LucidePalette.TextSecondary,
+                    color = tokens.textSecondary,
                     fontSize = 14.sp,
                     lineHeight = 20.sp,
                     textAlign = TextAlign.Center,
@@ -130,15 +131,15 @@ fun OnboardingScreen(
                 Spacer(Modifier.height(28.dp))
                 Surface(
                     modifier = Modifier.fillMaxWidth(),
-                    color = LucidePalette.Surface,
+                    color = tokens.surface,
                     shape = RoundedCornerShape(20.dp),
-                    border = BorderStroke(1.dp, LucidePalette.Outline),
+                    border = BorderStroke(1.dp, tokens.outline),
                 ) {
                     Column(modifier = Modifier.padding(20.dp)) {
                         Row(verticalAlignment = Alignment.CenterVertically) {
                             Text(
                                 text = "ACCOUNT ID",
-                                color = LucidePalette.TextSecondary,
+                                color = tokens.textSecondary,
                                 fontSize = 11.sp,
                                 fontWeight = FontWeight.SemiBold,
                                 letterSpacing = 1.2.sp,
@@ -151,20 +152,20 @@ fun OnboardingScreen(
                             CoreStatus.Loading -> Row(verticalAlignment = Alignment.CenterVertically) {
                                 CircularProgressIndicator(
                                     modifier = Modifier.size(18.dp),
-                                    color = LucidePalette.Accent,
+                                    color = tokens.accent,
                                     strokeWidth = 2.dp,
                                 )
                                 Spacer(Modifier.width(10.dp))
                                 Text(
                                     text = "Kimlik yükleniyor…",
-                                    color = LucidePalette.TextSecondary,
+                                    color = tokens.textSecondary,
                                     fontSize = 13.sp,
                                 )
                             }
                             is CoreStatus.Ready -> {
                                 Text(
                                     text = LocalChatStore.groupAccountId(core.accountId),
-                                    color = LucidePalette.TextPrimary,
+                                    color = tokens.textPrimary,
                                     fontFamily = FontFamily.Monospace,
                                     fontSize = 13.sp,
                                     lineHeight = 21.sp,
@@ -178,7 +179,7 @@ fun OnboardingScreen(
                                             copyToClipboard(context, "Lucide Account ID", core.accountId)
                                             copied = true
                                         },
-                                    color = if (copied) LucidePalette.Accent else LucidePalette.SurfaceVariant,
+                                    color = if (copied) tokens.accent else tokens.surfaceVariant,
                                     shape = RoundedCornerShape(12.dp),
                                 ) {
                                     Row(
@@ -189,13 +190,13 @@ fun OnboardingScreen(
                                         Icon(
                                             imageVector = if (copied) LucideIcons.Check else LucideIcons.Copy,
                                             contentDescription = null,
-                                            tint = if (copied) LucidePalette.OnAccent else LucidePalette.TextPrimary,
+                                            tint = if (copied) tokens.onAccent else tokens.textPrimary,
                                             modifier = Modifier.size(18.dp),
                                         )
                                         Spacer(Modifier.width(8.dp))
                                         Text(
                                             text = if (copied) "Kopyalandı" else "Account ID'yi kopyala",
-                                            color = if (copied) LucidePalette.OnAccent else LucidePalette.TextPrimary,
+                                            color = if (copied) tokens.onAccent else tokens.textPrimary,
                                             fontSize = 13.sp,
                                             fontWeight = FontWeight.SemiBold,
                                         )
@@ -205,13 +206,13 @@ fun OnboardingScreen(
                             is CoreStatus.Error -> {
                                 Text(
                                     text = "Core başlatılamadı: ${core.message}",
-                                    color = LucidePalette.Error,
+                                    color = tokens.error,
                                     fontSize = 13.sp,
                                     lineHeight = 19.sp,
                                 )
                                 Spacer(Modifier.height(8.dp))
                                 TextButton(onClick = onRetry) {
-                                    Text(text = "Tekrar Dene", color = LucidePalette.Accent)
+                                    Text(text = "Tekrar Dene", color = tokens.accent)
                                 }
                             }
                         }
@@ -233,7 +234,7 @@ fun OnboardingScreen(
                 Spacer(Modifier.height(16.dp))
                 Text(
                     text = "Kimliğiniz cihazınızda üretilir. Telefon numarası veya e-posta istenmez.",
-                    color = LucidePalette.TextSecondary,
+                    color = tokens.textSecondary,
                     fontSize = 12.sp,
                     lineHeight = 18.sp,
                     textAlign = TextAlign.Center,
@@ -268,6 +269,7 @@ internal fun RecoverySeedCard(
     onReveal: () -> Unit,
     onHide: () -> Unit,
 ) {
+    val tokens = LocalLucideTokens.current
     val context = LocalContext.current
     var copied by remember { mutableStateOf(false) }
 
@@ -280,9 +282,9 @@ internal fun RecoverySeedCard(
 
     Surface(
         modifier = Modifier.fillMaxWidth(),
-        color = LucidePalette.Surface,
+        color = tokens.surface,
         shape = RoundedCornerShape(18.dp),
-        border = BorderStroke(1.dp, LucidePalette.Outline),
+        border = BorderStroke(1.dp, tokens.outline),
     ) {
         Column(modifier = Modifier.padding(18.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
@@ -290,13 +292,13 @@ internal fun RecoverySeedCard(
                     modifier = Modifier
                         .size(36.dp)
                         .clip(CircleShape)
-                        .background(LucidePalette.SurfaceVariant),
+                        .background(tokens.surfaceVariant),
                     contentAlignment = Alignment.Center,
                 ) {
                     Icon(
                         imageVector = LucideIcons.Lock,
                         contentDescription = null,
-                        tint = LucidePalette.Accent,
+                        tint = tokens.accent,
                         modifier = Modifier.size(18.dp),
                     )
                 }
@@ -304,14 +306,14 @@ internal fun RecoverySeedCard(
                 Column(modifier = Modifier.weight(1f)) {
                     Text(
                         text = "12 KELİMELİK KURTARMA İFADESİ",
-                        color = LucidePalette.TextPrimary,
+                        color = tokens.textPrimary,
                         fontSize = 13.sp,
                         fontWeight = FontWeight.SemiBold,
                     )
                     Spacer(Modifier.height(2.dp))
                     Text(
                         text = "Cihazınızda şifreli saklanır. Hesabınızın tek yedeği budur, kimseyle paylaşmayın.",
-                        color = LucidePalette.TextSecondary,
+                        color = tokens.textSecondary,
                         fontSize = 12.sp,
                         lineHeight = 17.sp,
                     )
@@ -324,7 +326,7 @@ internal fun RecoverySeedCard(
                         .fillMaxWidth()
                         .clip(RoundedCornerShape(12.dp))
                         .clickable(onClick = onReveal),
-                    color = LucidePalette.SurfaceVariant,
+                    color = tokens.surfaceVariant,
                     shape = RoundedCornerShape(12.dp),
                 ) {
                     Row(
@@ -335,13 +337,13 @@ internal fun RecoverySeedCard(
                         Icon(
                             imageVector = LucideIcons.Eye,
                             contentDescription = null,
-                            tint = LucidePalette.TextPrimary,
+                            tint = tokens.textPrimary,
                             modifier = Modifier.size(18.dp),
                         )
                         Spacer(Modifier.width(8.dp))
                         Text(
                             text = "Göster",
-                            color = LucidePalette.TextPrimary,
+                            color = tokens.textPrimary,
                             fontSize = 13.sp,
                             fontWeight = FontWeight.SemiBold,
                         )
@@ -350,7 +352,7 @@ internal fun RecoverySeedCard(
             } else {
                 Text(
                     text = seedPhrase!!,
-                    color = LucidePalette.TextPrimary,
+                    color = tokens.textPrimary,
                     fontFamily = FontFamily.Monospace,
                     fontSize = 13.sp,
                     lineHeight = 21.sp,
@@ -365,7 +367,7 @@ internal fun RecoverySeedCard(
                                 copyToClipboard(context, "Lucide Kurtarma İfadesi", seedPhrase)
                                 copied = true
                             },
-                        color = if (copied) LucidePalette.Accent else LucidePalette.SurfaceVariant,
+                        color = if (copied) tokens.accent else tokens.surfaceVariant,
                         shape = RoundedCornerShape(12.dp),
                     ) {
                         Row(
@@ -376,13 +378,13 @@ internal fun RecoverySeedCard(
                             Icon(
                                 imageVector = if (copied) LucideIcons.Check else LucideIcons.Copy,
                                 contentDescription = null,
-                                tint = if (copied) LucidePalette.OnAccent else LucidePalette.TextPrimary,
+                                tint = if (copied) tokens.onAccent else tokens.textPrimary,
                                 modifier = Modifier.size(16.dp),
                             )
                             Spacer(Modifier.width(8.dp))
                             Text(
                                 text = if (copied) "Kopyalandı" else "Kopyala",
-                                color = if (copied) LucidePalette.OnAccent else LucidePalette.TextPrimary,
+                                color = if (copied) tokens.onAccent else tokens.textPrimary,
                                 fontSize = 13.sp,
                                 fontWeight = FontWeight.SemiBold,
                             )
@@ -393,7 +395,7 @@ internal fun RecoverySeedCard(
                         modifier = Modifier
                             .clip(RoundedCornerShape(12.dp))
                             .clickable(onClick = onHide),
-                        color = LucidePalette.SurfaceVariant,
+                        color = tokens.surfaceVariant,
                         shape = RoundedCornerShape(12.dp),
                     ) {
                         Row(
@@ -403,13 +405,13 @@ internal fun RecoverySeedCard(
                             Icon(
                                 imageVector = LucideIcons.EyeOff,
                                 contentDescription = null,
-                                tint = LucidePalette.TextPrimary,
+                                tint = tokens.textPrimary,
                                 modifier = Modifier.size(16.dp),
                             )
                             Spacer(Modifier.width(8.dp))
                             Text(
                                 text = "Gizle",
-                                color = LucidePalette.TextPrimary,
+                                color = tokens.textPrimary,
                                 fontSize = 13.sp,
                                 fontWeight = FontWeight.SemiBold,
                             )
@@ -431,14 +433,15 @@ internal fun RestoreAccountCard(
     restoreSuccess: Boolean,
     onRestore: (String) -> Unit,
 ) {
+    val tokens = LocalLucideTokens.current
     var expanded by remember { mutableStateOf(false) }
     var phrase by remember { mutableStateOf("") }
 
     Surface(
         modifier = Modifier.fillMaxWidth(),
-        color = LucidePalette.Surface,
+        color = tokens.surface,
         shape = RoundedCornerShape(18.dp),
-        border = BorderStroke(1.dp, LucidePalette.Outline),
+        border = BorderStroke(1.dp, tokens.outline),
     ) {
         Column(modifier = Modifier.padding(18.dp)) {
             Row(
@@ -452,13 +455,13 @@ internal fun RestoreAccountCard(
                     modifier = Modifier
                         .size(36.dp)
                         .clip(CircleShape)
-                        .background(LucidePalette.SurfaceVariant),
+                        .background(tokens.surfaceVariant),
                     contentAlignment = Alignment.Center,
                 ) {
                     Icon(
                         imageVector = LucideIcons.KeyRound,
                         contentDescription = null,
-                        tint = LucidePalette.Accent,
+                        tint = tokens.accent,
                         modifier = Modifier.size(18.dp),
                     )
                 }
@@ -466,21 +469,21 @@ internal fun RestoreAccountCard(
                 Column(modifier = Modifier.weight(1f)) {
                     Text(
                         text = "Mevcut 12 Kelime ile Hesabı Geri Yükle",
-                        color = LucidePalette.TextPrimary,
+                        color = tokens.textPrimary,
                         fontSize = 14.sp,
                         fontWeight = FontWeight.SemiBold,
                     )
                     Spacer(Modifier.height(2.dp))
                     Text(
                         text = "Bu cihazdaki kimliği kurtarma ifadenizle değiştirir.",
-                        color = LucidePalette.TextSecondary,
+                        color = tokens.textSecondary,
                         fontSize = 12.sp,
                     )
                 }
                 Icon(
                     imageVector = LucideIcons.ChevronDown,
                     contentDescription = null,
-                    tint = LucidePalette.TextSecondary,
+                    tint = tokens.textSecondary,
                     modifier = Modifier.size(18.dp),
                 )
             }
@@ -504,7 +507,7 @@ internal fun RestoreAccountCard(
                     Spacer(Modifier.height(8.dp))
                     Text(
                         text = restoreError,
-                        color = LucidePalette.Error,
+                        color = tokens.error,
                         fontSize = 12.sp,
                         lineHeight = 18.sp,
                     )
@@ -513,7 +516,7 @@ internal fun RestoreAccountCard(
                     Spacer(Modifier.height(8.dp))
                     Text(
                         text = "Hesap geri yüklendi. Yeni Account ID yukarıda görünüyor.",
-                        color = LucidePalette.Accent,
+                        color = tokens.accent,
                         fontSize = 12.sp,
                         lineHeight = 18.sp,
                     )
@@ -530,7 +533,7 @@ internal fun RestoreAccountCard(
                     if (restoreInProgress) {
                         CircularProgressIndicator(
                             modifier = Modifier.size(18.dp),
-                            color = LucidePalette.OnAccent,
+                            color = tokens.onAccent,
                             strokeWidth = 2.dp,
                         )
                     } else {
@@ -548,10 +551,11 @@ internal fun RestoreAccountCard(
 
 @Composable
 private fun CoreBadge(core: CoreStatus) {
+    val tokens = LocalLucideTokens.current
     val badgeColor = when (core) {
-        CoreStatus.Loading -> LucidePalette.TextSecondary
-        is CoreStatus.Ready -> LucidePalette.Accent
-        is CoreStatus.Error -> LucidePalette.Error
+        CoreStatus.Loading -> tokens.textSecondary
+        is CoreStatus.Ready -> tokens.accent
+        is CoreStatus.Error -> tokens.error
     }
     val label = when (core) {
         CoreStatus.Loading -> "bekleniyor"
@@ -561,7 +565,7 @@ private fun CoreBadge(core: CoreStatus) {
     Row(
         modifier = Modifier
             .clip(RoundedCornerShape(50))
-            .background(LucidePalette.SurfaceVariant)
+            .background(tokens.surfaceVariant)
             .padding(horizontal = 10.dp, vertical = 5.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {

@@ -74,7 +74,7 @@ import com.google.zxing.common.HybridBinarizer
 import com.google.zxing.qrcode.QRCodeWriter
 import com.google.zxing.qrcode.decoder.ErrorCorrectionLevel
 import com.lucide.ui.theme.LucideIcons
-import com.lucide.ui.theme.LucidePalette
+import com.lucide.ui.theme.LocalLucideTokens
 import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicBoolean
 
@@ -116,26 +116,27 @@ fun QrCodeDialog(
     onCopy: () -> Unit,
     onDismiss: () -> Unit,
 ) {
+    val tokens = LocalLucideTokens.current
     val bitmap = remember(payload) { generateQrBitmap(payload) }
 
     AlertDialog(
         onDismissRequest = onDismiss,
-        containerColor = LucidePalette.Surface,
-        titleContentColor = LucidePalette.TextPrimary,
-        textContentColor = LucidePalette.TextPrimary,
+        containerColor = tokens.surface,
+        titleContentColor = tokens.textPrimary,
+        textContentColor = tokens.textPrimary,
         shape = RoundedCornerShape(20.dp),
         title = {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Icon(
                     imageVector = LucideIcons.QrCode,
                     contentDescription = null,
-                    tint = LucidePalette.Accent,
+                    tint = tokens.accent,
                     modifier = Modifier.size(19.dp),
                 )
                 Spacer(Modifier.width(8.dp))
                 Text(
                     text = title,
-                    color = LucidePalette.TextPrimary,
+                    color = tokens.textPrimary,
                     fontSize = 17.sp,
                     fontWeight = FontWeight.SemiBold,
                 )
@@ -149,7 +150,7 @@ fun QrCodeDialog(
             ) {
                 Text(
                     text = subtitle,
-                    color = LucidePalette.TextSecondary,
+                    color = tokens.textSecondary,
                     fontSize = 12.sp,
                     lineHeight = 17.sp,
                     textAlign = TextAlign.Center,
@@ -158,7 +159,7 @@ fun QrCodeDialog(
                     Surface(
                         color = Color.White,
                         shape = RoundedCornerShape(16.dp),
-                        border = BorderStroke(1.dp, LucidePalette.Outline),
+                        border = BorderStroke(1.dp, tokens.outline),
                         modifier = Modifier
                             .fillMaxWidth(0.84f)
                             .aspectRatio(1f),
@@ -174,19 +175,19 @@ fun QrCodeDialog(
                 } else {
                     Text(
                         text = "QR kod üretilemedi.",
-                        color = LucidePalette.Error,
+                        color = tokens.error,
                         fontSize = 13.sp,
                     )
                 }
                 Surface(
-                    color = LucidePalette.SurfaceVariant,
+                    color = tokens.surfaceVariant,
                     shape = RoundedCornerShape(10.dp),
-                    border = BorderStroke(1.dp, LucidePalette.Outline),
+                    border = BorderStroke(1.dp, tokens.outline),
                     modifier = Modifier.fillMaxWidth(),
                 ) {
                     Text(
                         text = payload,
-                        color = LucidePalette.TextSecondary,
+                        color = tokens.textSecondary,
                         fontSize = 11.sp,
                         fontFamily = FontFamily.Monospace,
                         maxLines = 2,
@@ -198,12 +199,12 @@ fun QrCodeDialog(
         },
         confirmButton = {
             TextButton(onClick = onCopy) {
-                Text("Kopyala", color = LucidePalette.Accent, fontWeight = FontWeight.SemiBold)
+                Text("Kopyala", color = tokens.accent, fontWeight = FontWeight.SemiBold)
             }
         },
         dismissButton = {
             TextButton(onClick = onDismiss) {
-                Text("Kapat", color = LucidePalette.TextSecondary)
+                Text("Kapat", color = tokens.textSecondary)
             }
         },
     )
@@ -218,6 +219,7 @@ fun QrScannerDialog(
     onScanned: (String) -> Unit,
     onDismiss: () -> Unit,
 ) {
+    val tokens = LocalLucideTokens.current
     val context = LocalContext.current
     val lifecycleOwner = LocalLifecycleOwner.current
     var hasCameraPermission by remember {
@@ -327,12 +329,12 @@ fun QrScannerDialog(
                     modifier = Modifier
                         .align(Alignment.Center)
                         .size(250.dp)
-                        .border(2.dp, LucidePalette.Accent, RoundedCornerShape(24.dp)),
+                        .border(2.dp, tokens.accent, RoundedCornerShape(24.dp)),
                 )
 
                 if (cameraError != null) {
                     Surface(
-                        color = LucidePalette.Surface.copy(alpha = 0.92f),
+                        color = tokens.surface.copy(alpha = 0.92f),
                         shape = RoundedCornerShape(14.dp),
                         modifier = Modifier
                             .align(Alignment.Center)
@@ -340,7 +342,7 @@ fun QrScannerDialog(
                     ) {
                         Text(
                             text = cameraError ?: "",
-                            color = LucidePalette.Error,
+                            color = tokens.error,
                             fontSize = 13.sp,
                             textAlign = TextAlign.Center,
                             modifier = Modifier.padding(16.dp),
@@ -349,9 +351,9 @@ fun QrScannerDialog(
                 }
 
                 Surface(
-                    color = LucidePalette.Background.copy(alpha = 0.82f),
+                    color = tokens.background.copy(alpha = 0.82f),
                     shape = RoundedCornerShape(50),
-                    border = BorderStroke(1.dp, LucidePalette.Outline),
+                    border = BorderStroke(1.dp, tokens.outline),
                     modifier = Modifier
                         .align(Alignment.BottomCenter)
                         .navigationBarsPadding()
@@ -359,7 +361,7 @@ fun QrScannerDialog(
                 ) {
                     Text(
                         text = "Account ID veya lucide-topic:// QR kodunu hizalayın",
-                        color = LucidePalette.TextPrimary,
+                        color = tokens.textPrimary,
                         fontSize = 12.sp,
                         fontWeight = FontWeight.Medium,
                         modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp),
@@ -375,13 +377,13 @@ fun QrScannerDialog(
                     Icon(
                         imageVector = LucideIcons.QrCode,
                         contentDescription = null,
-                        tint = LucidePalette.Accent,
+                        tint = tokens.accent,
                         modifier = Modifier.size(44.dp),
                     )
                     Spacer(Modifier.height(14.dp))
                     Text(
                         text = "QR taramak için kamera izni gerekli",
-                        color = LucidePalette.TextPrimary,
+                        color = tokens.textPrimary,
                         fontSize = 16.sp,
                         fontWeight = FontWeight.SemiBold,
                         textAlign = TextAlign.Center,
@@ -389,7 +391,7 @@ fun QrScannerDialog(
                     Spacer(Modifier.height(8.dp))
                     Text(
                         text = "Tarama tamamen cihaz içinde yapılır; görüntü kaydedilmez ve ağa gönderilmez.",
-                        color = LucidePalette.TextSecondary,
+                        color = tokens.textSecondary,
                         fontSize = 13.sp,
                         textAlign = TextAlign.Center,
                         lineHeight = 18.sp,
@@ -398,8 +400,8 @@ fun QrScannerDialog(
                     Button(
                         onClick = { permissionLauncher.launch(Manifest.permission.CAMERA) },
                         colors = ButtonDefaults.buttonColors(
-                            containerColor = LucidePalette.Accent,
-                            contentColor = LucidePalette.OnAccent,
+                            containerColor = tokens.accent,
+                            contentColor = tokens.onAccent,
                         ),
                         shape = RoundedCornerShape(12.dp),
                     ) {
@@ -418,26 +420,26 @@ fun QrScannerDialog(
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 Surface(
-                    color = LucidePalette.Background.copy(alpha = 0.78f),
+                    color = tokens.background.copy(alpha = 0.78f),
                     shape = RoundedCornerShape(50),
                 ) {
                     Text(
                         text = "QR Kod Tara",
-                        color = LucidePalette.TextPrimary,
+                        color = tokens.textPrimary,
                         fontSize = 14.sp,
                         fontWeight = FontWeight.SemiBold,
                         modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp),
                     )
                 }
                 Surface(
-                    color = LucidePalette.Background.copy(alpha = 0.78f),
+                    color = tokens.background.copy(alpha = 0.78f),
                     shape = CircleShape,
                 ) {
                     IconButton(onClick = onDismiss) {
                         Icon(
                             imageVector = LucideIcons.X,
                             contentDescription = "Kapat",
-                            tint = LucidePalette.TextPrimary,
+                            tint = tokens.textPrimary,
                         )
                     }
                 }

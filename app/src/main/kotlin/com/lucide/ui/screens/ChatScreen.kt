@@ -79,7 +79,6 @@ import com.lucide.ui.components.VoiceNoteRecorderBar
 import com.lucide.ui.components.copyUriToMediaCache
 import com.lucide.ui.theme.LocalLucideTokens
 import com.lucide.ui.theme.LucideIcons
-import com.lucide.ui.theme.LucidePalette
 import com.lucide.ui.theme.lucideAmbientBackdrop
 import com.lucide.ui.theme.lucideGlassSurface
 import com.lucide.viewmodel.GroupE2eeState
@@ -282,13 +281,13 @@ fun ChatScreen(
                     Icon(
                         imageVector = LucideIcons.ArrowLeft,
                         contentDescription = "Geri",
-                        tint = LucidePalette.TextPrimary,
+                        tint = tokens.textPrimary,
                     )
                 }
                 Column(modifier = Modifier.weight(1f)) {
                     Text(
                         text = chat.title,
-                        color = LucidePalette.TextPrimary,
+                        color = tokens.textPrimary,
                         fontSize = 17.sp,
                         fontWeight = FontWeight.SemiBold,
                         maxLines = 1,
@@ -301,7 +300,7 @@ fun ChatScreen(
                                     modifier = Modifier
                                         .size(6.dp)
                                         .clip(CircleShape)
-                                        .background(LucidePalette.Accent),
+                                        .background(tokens.accent),
                                 )
                                 Spacer(Modifier.width(5.dp))
                             }
@@ -311,7 +310,7 @@ fun ChatScreen(
                                     peerOnline -> "çevrimiçi"
                                     else -> "son görülme ${formatMessageTime(peerLastSeenMs!!)}"
                                 },
-                                color = if (peerTyping || peerOnline) LucidePalette.Accent else LucidePalette.TextSecondary,
+                                color = if (peerTyping || peerOnline) tokens.accent else tokens.textSecondary,
                                 fontSize = 11.sp,
                                 fontWeight = FontWeight.Medium,
                                 maxLines = 1,
@@ -321,7 +320,7 @@ fun ChatScreen(
                     } else {
                         Text(
                             text = chatKindLabel(chat.kind),
-                            color = LucidePalette.TextSecondary,
+                            color = tokens.textSecondary,
                             fontSize = 11.sp,
                             fontWeight = FontWeight.Medium,
                             maxLines = 1,
@@ -339,7 +338,7 @@ fun ChatScreen(
                     Icon(
                         imageVector = LucideIcons.Search,
                         contentDescription = "Sohbette Ara",
-                        tint = if (searchOpen) LucidePalette.Accent else LucidePalette.TextSecondary,
+                        tint = if (searchOpen) tokens.accent else tokens.textSecondary,
                         modifier = Modifier.size(19.dp),
                     )
                 }
@@ -349,7 +348,7 @@ fun ChatScreen(
                         Icon(
                             imageVector = LucideIcons.Lock,
                             contentDescription = "Güvenlik Numarası",
-                            tint = LucidePalette.Accent,
+                            tint = tokens.accent,
                             modifier = Modifier.size(19.dp),
                         )
                     }
@@ -360,7 +359,7 @@ fun ChatScreen(
                         Icon(
                             imageVector = LucideIcons.Lock,
                             contentDescription = "Grup E2EE (Sender Keys)",
-                            tint = LucidePalette.Accent,
+                            tint = tokens.accent,
                             modifier = Modifier.size(19.dp),
                         )
                     }
@@ -371,7 +370,7 @@ fun ChatScreen(
                         Icon(
                             imageVector = LucideIcons.QrCode,
                             contentDescription = "Davet QR Kodu",
-                            tint = LucidePalette.Accent,
+                            tint = tokens.accent,
                             modifier = Modifier.size(19.dp),
                         )
                     }
@@ -384,7 +383,7 @@ fun ChatScreen(
                         Icon(
                             imageVector = LucideIcons.Copy,
                             contentDescription = "Daveti Kopyala",
-                            tint = LucidePalette.TextSecondary,
+                            tint = tokens.textSecondary,
                             modifier = Modifier.size(19.dp),
                         )
                     }
@@ -396,9 +395,9 @@ fun ChatScreen(
                         modifier = Modifier
                             .clip(RoundedCornerShape(50))
                             .clickable { ttlMenuOpen = true },
-                        color = if (ttlActive) LucidePalette.Accent.copy(alpha = 0.16f) else LucidePalette.SurfaceVariant,
+                        color = if (ttlActive) tokens.accent.copy(alpha = 0.16f) else tokens.surfaceVariant,
                         shape = RoundedCornerShape(50),
-                        border = BorderStroke(1.dp, if (ttlActive) LucidePalette.Accent else LucidePalette.Outline),
+                        border = BorderStroke(1.dp, if (ttlActive) tokens.accent else tokens.outline),
                     ) {
                         Row(
                             modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp),
@@ -407,13 +406,13 @@ fun ChatScreen(
                             Icon(
                                 imageVector = LucideIcons.Clock,
                                 contentDescription = "Süreli mesaj",
-                                tint = if (ttlActive) LucidePalette.Accent else LucidePalette.TextSecondary,
+                                tint = if (ttlActive) tokens.accent else tokens.textSecondary,
                                 modifier = Modifier.size(14.dp),
                             )
                             Spacer(Modifier.width(5.dp))
                             Text(
                                 text = "TTL: ${ttlLabel(chat.ttlSec)}",
-                                color = if (ttlActive) LucidePalette.Accent else LucidePalette.TextPrimary,
+                                color = if (ttlActive) tokens.accent else tokens.textPrimary,
                                 fontSize = 11.sp,
                                 fontWeight = FontWeight.SemiBold,
                             )
@@ -421,7 +420,7 @@ fun ChatScreen(
                             Icon(
                                 imageVector = LucideIcons.ChevronDown,
                                 contentDescription = null,
-                                tint = if (ttlActive) LucidePalette.Accent else LucidePalette.TextSecondary,
+                                tint = if (ttlActive) tokens.accent else tokens.textSecondary,
                                 modifier = Modifier.size(13.dp),
                             )
                         }
@@ -436,7 +435,7 @@ fun ChatScreen(
                                 text = {
                                     Text(
                                         text = "TTL: $label",
-                                        color = if (selected) LucidePalette.Accent else LucidePalette.TextPrimary,
+                                        color = if (selected) tokens.accent else tokens.textPrimary,
                                         fontSize = 13.sp,
                                         fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
                                     )
@@ -456,9 +455,9 @@ fun ChatScreen(
                     modifier = Modifier
                         .fillMaxWidth()
                         .padding(horizontal = 12.dp, vertical = 4.dp),
-                    color = LucidePalette.SurfaceVariant,
+                    color = tokens.surfaceVariant,
                     shape = RoundedCornerShape(10.dp),
-                    border = BorderStroke(1.dp, LucidePalette.Error.copy(alpha = 0.55f)),
+                    border = BorderStroke(1.dp, tokens.error.copy(alpha = 0.55f)),
                 ) {
                     Row(
                         modifier = Modifier.padding(start = 10.dp, end = 4.dp, top = 6.dp, bottom = 6.dp),
@@ -467,14 +466,14 @@ fun ChatScreen(
                         Column(modifier = Modifier.weight(1f)) {
                             Text(
                                 text = "İLETİM HATASI",
-                                color = LucidePalette.Error,
+                                color = tokens.error,
                                 fontSize = 9.sp,
                                 fontWeight = FontWeight.SemiBold,
                                 letterSpacing = 0.8.sp,
                             )
                             Text(
                                 text = sendError,
-                                color = LucidePalette.TextPrimary,
+                                color = tokens.textPrimary,
                                 fontSize = 11.sp,
                                 lineHeight = 15.sp,
                                 maxLines = 3,
@@ -485,7 +484,7 @@ fun ChatScreen(
                             Icon(
                                 imageVector = LucideIcons.RefreshCw,
                                 contentDescription = "Tekrar Dene",
-                                tint = LucidePalette.Accent,
+                                tint = tokens.accent,
                                 modifier = Modifier.size(16.dp),
                             )
                         }
@@ -493,7 +492,7 @@ fun ChatScreen(
                             Icon(
                                 imageVector = LucideIcons.X,
                                 contentDescription = "Kapat",
-                                tint = LucidePalette.TextSecondary,
+                                tint = tokens.textSecondary,
                                 modifier = Modifier.size(15.dp),
                             )
                         }
@@ -524,22 +523,22 @@ fun ChatScreen(
                             placeholder = {
                                 Text(
                                     text = "Sohbette ara…",
-                                    color = LucidePalette.TextSecondary,
+                                    color = tokens.textSecondary,
                                     fontSize = 13.sp,
                                 )
                             },
                             textStyle = TextStyle(
-                                color = LucidePalette.TextPrimary,
+                                color = tokens.textPrimary,
                                 fontSize = 13.sp,
                             ),
                             colors = OutlinedTextFieldDefaults.colors(
-                                focusedTextColor = LucidePalette.TextPrimary,
-                                unfocusedTextColor = LucidePalette.TextPrimary,
-                                cursorColor = LucidePalette.Accent,
-                                focusedBorderColor = LucidePalette.Accent,
+                                focusedTextColor = tokens.textPrimary,
+                                unfocusedTextColor = tokens.textPrimary,
+                                cursorColor = tokens.accent,
+                                focusedBorderColor = tokens.accent,
                                 unfocusedBorderColor = Color.Transparent,
-                                focusedContainerColor = LucidePalette.Background,
-                                unfocusedContainerColor = LucidePalette.Background,
+                                focusedContainerColor = tokens.background,
+                                unfocusedContainerColor = tokens.background,
                             ),
                             shape = RoundedCornerShape(10.dp),
                         )
@@ -547,7 +546,7 @@ fun ChatScreen(
                             Spacer(Modifier.width(6.dp))
                             Text(
                                 text = if (searchMatchIndices.isEmpty()) "0/0" else "${searchMatchCursor + 1}/${searchMatchIndices.size}",
-                                color = LucidePalette.TextSecondary,
+                                color = tokens.textSecondary,
                                 fontSize = 11.sp,
                                 fontWeight = FontWeight.Medium,
                             )
@@ -562,7 +561,7 @@ fun ChatScreen(
                                 Icon(
                                     imageVector = LucideIcons.ChevronUp,
                                     contentDescription = "Önceki eşleşme",
-                                    tint = LucidePalette.TextPrimary,
+                                    tint = tokens.textPrimary,
                                     modifier = Modifier.size(16.dp),
                                 )
                             }
@@ -577,7 +576,7 @@ fun ChatScreen(
                                 Icon(
                                     imageVector = LucideIcons.ChevronDown,
                                     contentDescription = "Sonraki eşleşme",
-                                    tint = LucidePalette.TextPrimary,
+                                    tint = tokens.textPrimary,
                                     modifier = Modifier.size(16.dp),
                                 )
                             }
@@ -592,7 +591,7 @@ fun ChatScreen(
                             Icon(
                                 imageVector = LucideIcons.X,
                                 contentDescription = "Aramayı kapat",
-                                tint = LucidePalette.TextSecondary,
+                                tint = tokens.textSecondary,
                                 modifier = Modifier.size(16.dp),
                             )
                         }
@@ -612,9 +611,9 @@ fun ChatScreen(
                                 scope.launch { listState.animateScrollToItem(index) }
                             }
                         },
-                    color = LucidePalette.SurfaceVariant,
+                    color = tokens.surfaceVariant,
                     shape = RoundedCornerShape(10.dp),
-                    border = BorderStroke(1.dp, LucidePalette.Outline),
+                    border = BorderStroke(1.dp, tokens.outline),
                 ) {
                     Row(
                         modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp),
@@ -623,21 +622,21 @@ fun ChatScreen(
                         Icon(
                             imageVector = LucideIcons.Pin,
                             contentDescription = "Sabitlenmiş mesaj",
-                            tint = LucidePalette.Accent,
+                            tint = tokens.accent,
                             modifier = Modifier.size(14.dp),
                         )
                         Spacer(Modifier.width(9.dp))
                         Column(modifier = Modifier.weight(1f)) {
                             Text(
                                 text = "SABİTLENMİŞ MESAJ",
-                                color = LucidePalette.Accent,
+                                color = tokens.accent,
                                 fontSize = 9.sp,
                                 fontWeight = FontWeight.SemiBold,
                                 letterSpacing = 0.8.sp,
                             )
                             Text(
                                 text = pinned.body,
-                                color = LucidePalette.TextPrimary,
+                                color = tokens.textPrimary,
                                 fontSize = 12.sp,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis,
@@ -688,7 +687,7 @@ fun ChatScreen(
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .background(LucidePalette.Surface)
+                    .background(tokens.surface)
                     .navigationBarsPadding()
                     .imePadding(),
             ) {
@@ -696,7 +695,7 @@ fun ChatScreen(
                     modifier = Modifier
                         .fillMaxWidth()
                         .height(1.dp)
-                        .background(LucidePalette.Outline),
+                        .background(tokens.outline),
                 )
 
                 val reply = replyTarget
@@ -706,28 +705,28 @@ fun ChatScreen(
                             .fillMaxWidth()
                             .padding(start = 12.dp, end = 12.dp, top = 8.dp)
                             .clip(RoundedCornerShape(10.dp))
-                            .background(LucidePalette.SurfaceVariant)
+                            .background(tokens.surfaceVariant)
                             .padding(start = 10.dp, top = 8.dp, bottom = 8.dp, end = 6.dp),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
                         Icon(
                             imageVector = LucideIcons.Reply,
                             contentDescription = null,
-                            tint = LucidePalette.Accent,
+                            tint = tokens.accent,
                             modifier = Modifier.size(16.dp),
                         )
                         Spacer(Modifier.width(8.dp))
                         Column(modifier = Modifier.weight(1f)) {
                             Text(
                                 text = "YANIT",
-                                color = LucidePalette.Accent,
+                                color = tokens.accent,
                                 fontSize = 9.sp,
                                 fontWeight = FontWeight.SemiBold,
                                 letterSpacing = 0.8.sp,
                             )
                             Text(
                                 text = reply.body,
-                                color = LucidePalette.TextPrimary,
+                                color = tokens.textPrimary,
                                 fontSize = 12.sp,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis,
@@ -743,7 +742,7 @@ fun ChatScreen(
                             Icon(
                                 imageVector = LucideIcons.X,
                                 contentDescription = "Yanıtı iptal et",
-                                tint = LucidePalette.TextSecondary,
+                                tint = tokens.textSecondary,
                                 modifier = Modifier.size(15.dp),
                             )
                         }
@@ -754,7 +753,7 @@ fun ChatScreen(
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .background(LucidePalette.SurfaceVariant)
+                            .background(tokens.surfaceVariant)
                             .padding(horizontal = 12.dp, vertical = 7.dp),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
@@ -762,20 +761,20 @@ fun ChatScreen(
                             modifier = Modifier
                                 .width(2.dp)
                                 .height(26.dp)
-                                .background(LucidePalette.Accent),
+                                .background(tokens.accent),
                         )
                         Spacer(Modifier.width(9.dp))
                         Column(modifier = Modifier.weight(1f)) {
                             Text(
                                 text = "DÜZENLENİYOR",
-                                color = LucidePalette.Accent,
+                                color = tokens.accent,
                                 fontSize = 9.sp,
                                 fontWeight = FontWeight.SemiBold,
                                 letterSpacing = 0.8.sp,
                             )
                             Text(
                                 text = editing.body,
-                                color = LucidePalette.TextPrimary,
+                                color = tokens.textPrimary,
                                 fontSize = 12.sp,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis,
@@ -794,7 +793,7 @@ fun ChatScreen(
                             Icon(
                                 imageVector = LucideIcons.X,
                                 contentDescription = "Düzenlemeyi iptal et",
-                                tint = LucidePalette.TextSecondary,
+                                tint = tokens.textSecondary,
                                 modifier = Modifier.size(15.dp),
                             )
                         }
@@ -815,13 +814,13 @@ fun ChatScreen(
                         Icon(
                             imageVector = LucideIcons.Megaphone,
                             contentDescription = null,
-                            tint = LucidePalette.TextSecondary,
+                            tint = tokens.textSecondary,
                             modifier = Modifier.size(16.dp),
                         )
                         Spacer(Modifier.width(9.dp))
                         Text(
                             text = "Yalnızca kanal sahibi yayın yapabilir",
-                            color = LucidePalette.TextSecondary,
+                            color = tokens.textSecondary,
                             fontSize = 12.sp,
                             fontWeight = FontWeight.Medium,
                         )
@@ -936,7 +935,7 @@ fun ChatScreen(
                             Icon(
                                 imageVector = if (isEditing) LucideIcons.Check else LucideIcons.Send,
                                 contentDescription = if (isEditing) "Kaydet" else "Gönder",
-                                tint = if (canSend) LucidePalette.OnAccent else LucidePalette.TextSecondary,
+                                tint = if (canSend) tokens.onAccent else tokens.textSecondary,
                                 modifier = Modifier.size(20.dp),
                             )
                         }
@@ -945,7 +944,7 @@ fun ChatScreen(
                             modifier = Modifier
                                 .size(46.dp)
                                 .clip(CircleShape)
-                                .background(LucidePalette.SurfaceVariant)
+                                .background(tokens.surfaceVariant)
                                 .clickable {
                                     val granted = ContextCompat.checkSelfPermission(
                                         context,
@@ -962,7 +961,7 @@ fun ChatScreen(
                             Icon(
                                 imageVector = LucideIcons.Mic,
                                 contentDescription = "Sesli not kaydet",
-                                tint = LucidePalette.Accent,
+                                tint = tokens.accent,
                                 modifier = Modifier.size(20.dp),
                             )
                         }
@@ -1012,14 +1011,14 @@ fun ChatScreen(
     if (target != null) {
         AlertDialog(
             onDismissRequest = { actionTarget = null },
-            containerColor = LucidePalette.Surface,
-            titleContentColor = LucidePalette.TextPrimary,
-            textContentColor = LucidePalette.TextPrimary,
+            containerColor = tokens.surface,
+            titleContentColor = tokens.textPrimary,
+            textContentColor = tokens.textPrimary,
             shape = RoundedCornerShape(20.dp),
             title = {
                 Text(
                     text = "Mesaj",
-                    color = LucidePalette.TextPrimary,
+                    color = tokens.textPrimary,
                     fontSize = 16.sp,
                     fontWeight = FontWeight.SemiBold,
                 )
@@ -1028,7 +1027,7 @@ fun ChatScreen(
                 Column(modifier = Modifier.fillMaxWidth()) {
                     Text(
                         text = target.body,
-                        color = LucidePalette.TextSecondary,
+                        color = tokens.textSecondary,
                         fontSize = 13.sp,
                         lineHeight = 18.sp,
                         maxLines = 3,
@@ -1037,7 +1036,7 @@ fun ChatScreen(
                     Spacer(Modifier.height(12.dp))
                     Text(
                         text = "TEPKİ EKLE",
-                        color = LucidePalette.TextSecondary,
+                        color = tokens.textSecondary,
                         fontSize = 10.sp,
                         fontWeight = FontWeight.SemiBold,
                         letterSpacing = 1.sp,
@@ -1056,7 +1055,7 @@ fun ChatScreen(
                                     .size(36.dp)
                                     .clip(CircleShape)
                                     .background(
-                                        if (mine) LucidePalette.Accent.copy(alpha = 0.22f) else LucidePalette.SurfaceVariant,
+                                        if (mine) tokens.accent.copy(alpha = 0.22f) else tokens.surfaceVariant,
                                     )
                                     .clickable {
                                         onToggleReaction(target.id, emoji)
@@ -1073,7 +1072,7 @@ fun ChatScreen(
                         ActionDialogRow(
                             icon = LucideIcons.RefreshCw,
                             label = "Tekrar Gönder",
-                            tint = LucidePalette.Accent,
+                            tint = tokens.accent,
                             onClick = {
                                 Toast.makeText(context, "Tekrar gönderiliyor…", Toast.LENGTH_SHORT).show()
                                 onRetryMessage(target.id)
@@ -1134,7 +1133,7 @@ fun ChatScreen(
                     ActionDialogRow(
                         icon = LucideIcons.Trash,
                         label = if (deleteForAll) "Herkesten Sil" else "Sil",
-                        tint = LucidePalette.Error,
+                        tint = tokens.error,
                         onClick = {
                             if (replyTarget?.id == target.id) replyTarget = null
                             if (editTarget?.id == target.id) {
@@ -1150,7 +1149,7 @@ fun ChatScreen(
             confirmButton = {},
             dismissButton = {
                 TextButton(onClick = { actionTarget = null }) {
-                    Text(text = "Vazgeç", color = LucidePalette.TextSecondary)
+                    Text(text = "Vazgeç", color = tokens.textSecondary)
                 }
             },
         )
@@ -1272,7 +1271,7 @@ private fun MessageBubble(
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .clip(RoundedCornerShape(8.dp))
-                                .background(if (outgoing) OutgoingQuote else LucidePalette.SurfaceVariant)
+                                .background(if (outgoing) OutgoingQuote else tokens.surfaceVariant)
                                 .padding(horizontal = 8.dp, vertical = 6.dp),
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
@@ -1281,13 +1280,13 @@ private fun MessageBubble(
                                     .width(3.dp)
                                     .height(28.dp)
                                     .clip(RoundedCornerShape(2.dp))
-                                    .background(LucidePalette.Accent),
+                                    .background(tokens.accent),
                             )
                             Spacer(Modifier.width(8.dp))
                             Column(modifier = Modifier.weight(1f)) {
                                 Text(
                                     text = "YANIT",
-                                    color = LucidePalette.Accent,
+                                    color = tokens.accent,
                                     fontSize = 9.sp,
                                     fontWeight = FontWeight.SemiBold,
                                     letterSpacing = 0.8.sp,
@@ -1295,7 +1294,7 @@ private fun MessageBubble(
                                 Spacer(Modifier.height(2.dp))
                                 Text(
                                     text = repliedMessage?.body ?: "Silinmiş mesaj",
-                                    color = if (repliedMessage != null) LucidePalette.TextPrimary else LucidePalette.TextSecondary,
+                                    color = if (repliedMessage != null) tokens.textPrimary else tokens.textSecondary,
                                     fontSize = 12.sp,
                                     maxLines = 2,
                                     overflow = TextOverflow.Ellipsis,
@@ -1331,7 +1330,7 @@ private fun MessageBubble(
                     if (message.body.isNotBlank()) {
                         Text(
                             text = message.body,
-                            color = LucidePalette.TextPrimary,
+                            color = tokens.textPrimary,
                             fontSize = 14.sp,
                             lineHeight = 20.sp,
                         )
@@ -1345,7 +1344,7 @@ private fun MessageBubble(
                             Icon(
                                 imageVector = LucideIcons.Pin,
                                 contentDescription = "Sabitlendi",
-                                tint = LucidePalette.Accent,
+                                tint = tokens.accent,
                                 modifier = Modifier.size(11.dp),
                             )
                             Spacer(Modifier.width(4.dp))
@@ -1354,13 +1353,13 @@ private fun MessageBubble(
                             Icon(
                                 imageVector = LucideIcons.Clock,
                                 contentDescription = "Süreli mesaj",
-                                tint = LucidePalette.Accent,
+                                tint = tokens.accent,
                                 modifier = Modifier.size(11.dp),
                             )
                             Spacer(Modifier.width(2.dp))
                             Text(
                                 text = ttlLabel(message.ttlSec),
-                                color = LucidePalette.Accent,
+                                color = tokens.accent,
                                 fontSize = 10.sp,
                                 fontWeight = FontWeight.SemiBold,
                             )
@@ -1369,13 +1368,13 @@ private fun MessageBubble(
                         if (message.editedAtMs != null) {
                             Text(
                                 text = "düzenlendi · ",
-                                color = LucidePalette.TextSecondary,
+                                color = tokens.textSecondary,
                                 fontSize = 10.sp,
                             )
                         }
                         Text(
                             text = formatMessageTime(message.timestampMs),
-                            color = LucidePalette.TextSecondary,
+                            color = tokens.textSecondary,
                             fontSize = 10.sp,
                         )
                         if (outgoing) {
@@ -1384,26 +1383,26 @@ private fun MessageBubble(
                                 MessageStatus.LOCAL_SAVED -> Icon(
                                     imageVector = LucideIcons.Check,
                                     contentDescription = "Yerel kayıtlı",
-                                    tint = LucidePalette.Accent,
+                                    tint = tokens.accent,
                                     modifier = Modifier.size(12.dp),
                                 )
                                 MessageStatus.DELIVERED -> Icon(
                                     imageVector = LucideIcons.Check,
                                     contentDescription = "İletildi",
-                                    tint = LucidePalette.TextSecondary,
+                                    tint = tokens.textSecondary,
                                     modifier = Modifier.size(12.dp),
                                 )
                                 MessageStatus.READ -> Row(verticalAlignment = Alignment.CenterVertically) {
                                     Icon(
                                         imageVector = LucideIcons.Check,
                                         contentDescription = "Okundu",
-                                        tint = LucidePalette.Accent,
+                                        tint = tokens.accent,
                                         modifier = Modifier.size(12.dp),
                                     )
                                     Icon(
                                         imageVector = LucideIcons.Check,
                                         contentDescription = null,
-                                        tint = LucidePalette.Accent,
+                                        tint = tokens.accent,
                                         modifier = Modifier
                                             .size(12.dp)
                                             .offset(x = (-6).dp),
@@ -1412,7 +1411,7 @@ private fun MessageBubble(
                                 MessageStatus.QUEUED -> Icon(
                                     imageVector = LucideIcons.Clock,
                                     contentDescription = "Kuyrukta",
-                                    tint = LucidePalette.TextSecondary,
+                                    tint = tokens.textSecondary,
                                     modifier = Modifier.size(12.dp),
                                 )
                             }
@@ -1433,9 +1432,9 @@ private fun MessageBubble(
                             modifier = Modifier
                                 .clip(RoundedCornerShape(50))
                                 .clickable { onToggleReaction(emoji) },
-                            color = if (mine) LucidePalette.Accent.copy(alpha = 0.18f) else LucidePalette.SurfaceVariant,
+                            color = if (mine) tokens.accent.copy(alpha = 0.18f) else tokens.surfaceVariant,
                             shape = RoundedCornerShape(50),
-                            border = BorderStroke(1.dp, if (mine) LucidePalette.Accent else LucidePalette.Outline),
+                            border = BorderStroke(1.dp, if (mine) tokens.accent else tokens.outline),
                         ) {
                             Row(
                                 modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
@@ -1445,7 +1444,7 @@ private fun MessageBubble(
                                 Spacer(Modifier.width(4.dp))
                                 Text(
                                     text = senders.size.toString(),
-                                    color = if (mine) LucidePalette.Accent else LucidePalette.TextSecondary,
+                                    color = if (mine) tokens.accent else tokens.textSecondary,
                                     fontSize = 11.sp,
                                     fontWeight = FontWeight.SemiBold,
                                 )
@@ -1462,7 +1461,7 @@ private fun MessageBubble(
 private fun ActionDialogRow(
     icon: ImageVector,
     label: String,
-    tint: Color = LucidePalette.TextPrimary,
+    tint: Color = LocalLucideTokens.current.textPrimary,
     onClick: () -> Unit,
 ) {
     Row(
@@ -1491,6 +1490,7 @@ private fun ActionDialogRow(
 
 @Composable
 private fun EmptyChatState(chat: Chat, modifier: Modifier = Modifier) {
+    val tokens = LocalLucideTokens.current
     Column(
         modifier = modifier
             .fillMaxWidth()
@@ -1501,20 +1501,20 @@ private fun EmptyChatState(chat: Chat, modifier: Modifier = Modifier) {
             modifier = Modifier
                 .size(56.dp)
                 .clip(CircleShape)
-                .background(LucidePalette.Surface),
+                .background(tokens.surface),
             contentAlignment = Alignment.Center,
         ) {
             Icon(
                 imageVector = if (chat.kind == ChatKind.SAVED) LucideIcons.Bookmark else LucideIcons.Lock,
                 contentDescription = null,
-                tint = LucidePalette.TextSecondary,
+                tint = tokens.textSecondary,
                 modifier = Modifier.size(24.dp),
             )
         }
         Spacer(Modifier.height(12.dp))
         Text(
             text = if (chat.kind == ChatKind.SAVED) "Henüz kayıtlı mesaj yok" else "Henüz mesaj yok",
-            color = LucidePalette.TextPrimary,
+            color = tokens.textPrimary,
             fontSize = 15.sp,
             fontWeight = FontWeight.SemiBold,
         )
@@ -1525,7 +1525,7 @@ private fun EmptyChatState(chat: Chat, modifier: Modifier = Modifier) {
             } else {
                 "İlk mesajı yazın; iletim kuyruğa alınır."
             },
-            color = LucidePalette.TextSecondary,
+            color = tokens.textSecondary,
             fontSize = 12.sp,
             lineHeight = 17.sp,
             textAlign = TextAlign.Center,
@@ -1541,24 +1541,25 @@ private fun SafetyNumberDialog(
     onCopy: (String) -> Unit,
     onDismiss: () -> Unit,
 ) {
+    val tokens = LocalLucideTokens.current
     AlertDialog(
         onDismissRequest = onDismiss,
-        containerColor = LucidePalette.Surface,
-        titleContentColor = LucidePalette.TextPrimary,
-        textContentColor = LucidePalette.TextPrimary,
+        containerColor = tokens.surface,
+        titleContentColor = tokens.textPrimary,
+        textContentColor = tokens.textPrimary,
         shape = RoundedCornerShape(20.dp),
         title = {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Icon(
                     imageVector = LucideIcons.Lock,
                     contentDescription = null,
-                    tint = LucidePalette.Accent,
+                    tint = tokens.accent,
                     modifier = Modifier.size(18.dp),
                 )
                 Spacer(Modifier.width(8.dp))
                 Text(
                     text = "Güvenlik Numarası",
-                    color = LucidePalette.TextPrimary,
+                    color = tokens.textPrimary,
                     fontSize = 17.sp,
                     fontWeight = FontWeight.SemiBold,
                 )
@@ -1568,7 +1569,7 @@ private fun SafetyNumberDialog(
             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 Text(
                     text = "$chatTitle ile uçtan uca şifreleme (ML-KEM-768 + X25519 + Double Ratchet).",
-                    color = LucidePalette.TextSecondary,
+                    color = tokens.textSecondary,
                     fontSize = 12.sp,
                     lineHeight = 17.sp,
                 )
@@ -1577,7 +1578,7 @@ private fun SafetyNumberDialog(
                     is SafetyNumberState.Loading -> {
                         Text(
                             text = "PQ açık anahtarı doğrulanıyor...",
-                            color = LucidePalette.TextSecondary,
+                            color = tokens.textSecondary,
                             fontSize = 13.sp,
                         )
                     }
@@ -1585,19 +1586,19 @@ private fun SafetyNumberDialog(
                         if (state.e2eeStatus.isNotBlank()) {
                             Text(
                                 text = "● ${state.e2eeStatus}",
-                                color = LucidePalette.Accent,
+                                color = tokens.accent,
                                 fontSize = 11.sp,
                                 fontWeight = FontWeight.Medium,
                             )
                         }
                         Surface(
-                            color = LucidePalette.SurfaceVariant,
+                            color = tokens.surfaceVariant,
                             shape = RoundedCornerShape(14.dp),
-                            border = BorderStroke(1.dp, LucidePalette.Outline),
+                            border = BorderStroke(1.dp, tokens.outline),
                         ) {
                             Text(
                                 text = state.safetyNumber,
-                                color = LucidePalette.TextPrimary,
+                                color = tokens.textPrimary,
                                 fontSize = 15.sp,
                                 fontWeight = FontWeight.Medium,
                                 fontFamily = FontFamily.Monospace,
@@ -1610,7 +1611,7 @@ private fun SafetyNumberDialog(
                         }
                         Text(
                             text = "Bu 60 haneli numara karşı cihazdakiyle birebir aynıysa ortadaki adam (MITM) saldırısı yoktur.",
-                            color = LucidePalette.TextSecondary,
+                            color = tokens.textSecondary,
                             fontSize = 11.sp,
                             lineHeight = 16.sp,
                         )
@@ -1619,13 +1620,13 @@ private fun SafetyNumberDialog(
                         if (state.e2eeStatus.isNotBlank()) {
                             Text(
                                 text = state.e2eeStatus,
-                                color = LucidePalette.TextSecondary,
+                                color = tokens.textSecondary,
                                 fontSize = 11.sp,
                             )
                         }
                         Text(
                             text = state.message,
-                            color = LucidePalette.Error,
+                            color = tokens.error,
                             fontSize = 12.sp,
                             lineHeight = 17.sp,
                         )
@@ -1637,12 +1638,12 @@ private fun SafetyNumberDialog(
             when (state) {
                 is SafetyNumberState.Ready -> {
                     TextButton(onClick = { onCopy(state.safetyNumber) }) {
-                        Text("Kopyala", color = LucidePalette.Accent, fontWeight = FontWeight.SemiBold)
+                        Text("Kopyala", color = tokens.accent, fontWeight = FontWeight.SemiBold)
                     }
                 }
                 is SafetyNumberState.Error -> {
                     TextButton(onClick = { onRefresh(state.peerId) }) {
-                        Text("Tekrar Dene", color = LucidePalette.Accent, fontWeight = FontWeight.SemiBold)
+                        Text("Tekrar Dene", color = tokens.accent, fontWeight = FontWeight.SemiBold)
                     }
                 }
                 else -> Unit
@@ -1650,7 +1651,7 @@ private fun SafetyNumberDialog(
         },
         dismissButton = {
             TextButton(onClick = onDismiss) {
-                Text("Kapat", color = LucidePalette.TextSecondary)
+                Text("Kapat", color = tokens.textSecondary)
             }
         },
     )
@@ -1687,21 +1688,22 @@ private fun GroupE2eeDialog(
     onRotate: (String) -> Unit,
     onDismiss: () -> Unit,
 ) {
+    val tokens = LocalLucideTokens.current
     AlertDialog(
         onDismissRequest = onDismiss,
-        containerColor = LucidePalette.Surface,
+        containerColor = tokens.surface,
         title = {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Icon(
                     imageVector = LucideIcons.Lock,
                     contentDescription = null,
-                    tint = LucidePalette.Accent,
+                    tint = tokens.accent,
                     modifier = Modifier.size(18.dp),
                 )
                 Spacer(Modifier.width(8.dp))
                 Text(
                     text = "Grup E2EE · Sender Keys",
-                    color = LucidePalette.TextPrimary,
+                    color = tokens.textPrimary,
                     fontSize = 16.sp,
                     fontWeight = FontWeight.SemiBold,
                 )
@@ -1711,7 +1713,7 @@ private fun GroupE2eeDialog(
             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 Text(
                     text = "$groupTitle grubundaki mesajlar Sender Keys simetrik zinciri (ChaCha20-Poly1305) ile uçtan uca şifrelenir; anahtarlar üyelere 1-1 PQ-Hibrit DM üzerinden dağıtılır.",
-                    color = LucidePalette.TextSecondary,
+                    color = tokens.textSecondary,
                     fontSize = 12.sp,
                     lineHeight = 17.sp,
                 )
@@ -1720,14 +1722,14 @@ private fun GroupE2eeDialog(
                     is GroupE2eeState.Loading -> {
                         Text(
                             text = "Grup anahtar durumu okunuyor...",
-                            color = LucidePalette.TextSecondary,
+                            color = tokens.textSecondary,
                             fontSize = 12.sp,
                         )
                     }
                     is GroupE2eeState.Error -> {
                         Text(
                             text = state.message,
-                            color = LucidePalette.Error,
+                            color = tokens.error,
                             fontSize = 12.sp,
                         )
                     }
@@ -1738,9 +1740,9 @@ private fun GroupE2eeDialog(
                             "#${state.keyId.toString(16).uppercase().padStart(8, '0')}"
                         }
                         Surface(
-                            color = LucidePalette.Background,
+                            color = tokens.background,
                             shape = RoundedCornerShape(10.dp),
-                            border = BorderStroke(1.dp, LucidePalette.Outline),
+                            border = BorderStroke(1.dp, tokens.outline),
                         ) {
                             Column(
                                 modifier = Modifier
@@ -1750,14 +1752,14 @@ private fun GroupE2eeDialog(
                             ) {
                                 Text(
                                     text = "Gönderici Anahtarı: $keyHex",
-                                    color = LucidePalette.Accent,
+                                    color = tokens.accent,
                                     fontSize = 13.sp,
                                     fontFamily = FontFamily.Monospace,
                                     fontWeight = FontWeight.SemiBold,
                                 )
                                 Text(
                                     text = "Doğrulanmış üye anahtarı: ${state.peerKeysCount}",
-                                    color = LucidePalette.TextPrimary,
+                                    color = tokens.textPrimary,
                                     fontSize = 12.sp,
                                 )
                             }
@@ -1765,7 +1767,7 @@ private fun GroupE2eeDialog(
                         if (state.notice != null) {
                             Text(
                                 text = state.notice,
-                                color = LucidePalette.Accent,
+                                color = tokens.accent,
                                 fontSize = 12.sp,
                             )
                         }
@@ -1781,7 +1783,7 @@ private fun GroupE2eeDialog(
                 ) {
                     Text(
                         text = if (state.rotating) "Yenileniyor..." else "Anahtarı Yenile",
-                        color = LucidePalette.Accent,
+                        color = tokens.accent,
                         fontWeight = FontWeight.SemiBold,
                     )
                 }
@@ -1789,7 +1791,7 @@ private fun GroupE2eeDialog(
         },
         dismissButton = {
             TextButton(onClick = onDismiss) {
-                Text("Kapat", color = LucidePalette.TextSecondary)
+                Text("Kapat", color = tokens.textSecondary)
             }
         },
     )

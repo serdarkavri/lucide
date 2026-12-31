@@ -38,7 +38,9 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -52,10 +54,11 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
+import com.lucide.ui.theme.LocalLucideTokens
 import com.lucide.ui.theme.LucideIcons
-import com.lucide.ui.theme.LucidePalette
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
 import java.util.Locale
@@ -64,6 +67,14 @@ import kotlin.math.max
 import kotlin.math.min
 
 private const val MAX_ATTACHMENT_BYTES = 16L * 1024L * 1024L
+
+/** Diskte sifreli `.lmd` medya dosyalarini UI katmaninda cozen saglayici. */
+data class MediaDecryptor(
+    val readBytes: (String) -> ByteArray? = { path -> File(path).takeIf(File::isFile)?.readBytes() },
+    val resolvePlayableFile: (String) -> File? = { path -> File(path).takeIf(File::isFile) },
+)
+
+val LocalMediaDecryptor = staticCompositionLocalOf { MediaDecryptor() }
 
 data class PickedAttachment(
     val filePath: String,
@@ -208,6 +219,7 @@ fun VoiceNoteRecorderBar(
         }
     }
 
+    val tokens = LocalLucideTokens.current
     Row(
         modifier = Modifier
             .fillMaxWidth()
@@ -218,7 +230,7 @@ fun VoiceNoteRecorderBar(
             modifier = Modifier
                 .size(40.dp)
                 .clip(CircleShape)
-                .background(LucidePalette.SurfaceVariant)
+                .background(tokens.surfaceVariant)
                 .clickable {
                     runCatching { recorder?.stop() }
                     runCatching { recorder?.release() }
@@ -231,16 +243,16 @@ fun VoiceNoteRecorderBar(
             Icon(
                 imageVector = LucideIcons.X,
                 contentDescription = "Kaydı iptal et",
-                tint = LucidePalette.Error,
+                tint = tokens.error,
                 modifier = Modifier.size(18.dp),
             )
         }
         Spacer(Modifier.width(10.dp))
         Surface(
             modifier = Modifier.weight(1f),
-            color = LucidePalette.Background,
+            color = tokens.background,
             shape = RoundedCornerShape(20.dp),
-            border = BorderStroke(1.dp, LucidePalette.Error.copy(alpha = 0.55f)),
+            border = BorderStroke(1.dp, tokens.error.copy(alpha = 0.55f)),
         ) {
             Row(
                 modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
@@ -250,12 +262,12 @@ fun VoiceNoteRecorderBar(
                     modifier = Modifier
                         .size(8.dp)
                         .clip(CircleShape)
-                        .background(LucidePalette.Error),
+                        .background(tokens.error),
                 )
                 Spacer(Modifier.width(8.dp))
                 Text(
                     text = formatDurationMs(elapsedMs),
-                    color = LucidePalette.TextPrimary,
+                    color = tokens.textPrimary,
                     fontSize = 13.sp,
                     fontFamily = FontFamily.Monospace,
                     fontWeight = FontWeight.SemiBold,
@@ -273,7 +285,7 @@ fun VoiceNoteRecorderBar(
                                 .width(3.dp)
                                 .height((6 + (level * 16) / 100).dp)
                                 .clip(RoundedCornerShape(2.dp))
-                                .background(LucidePalette.Accent),
+                                .background(tokens.accent),
                         )
                     }
                 }
@@ -284,7 +296,7 @@ fun VoiceNoteRecorderBar(
             modifier = Modifier
                 .size(44.dp)
                 .clip(CircleShape)
-                .background(LucidePalette.Accent)
+                .background(tokens.accent)
                 .clickable {
                     val mr = recorder
                     recorder = null
@@ -306,7 +318,7 @@ fun VoiceNoteRecorderBar(
             Icon(
                 imageVector = LucideIcons.Send,
                 contentDescription = "Sesli notu gönder",
-                tint = LucidePalette.OnAccent,
+                tint = tokens.onAccent,
                 modifier = Modifier.size(19.dp),
             )
         }
@@ -324,7 +336,7 @@ private fun compactWaveform(raw: List<Int>, targetBars: Int): List<Int> {
 }
 
 /**
- * Mesaj balonu icinde dalga formlu sesli not oynatici.
+ * Mesaj balonu icinde dalga formlu sesli not oynatici (sifreli `.lmd` destekli).
  */
 @Composable
 fun VoiceNotePlayerRow(
@@ -333,6 +345,9 @@ fun VoiceNotePlayerRow(
     waveform: List<Int>,
     outgoing: Boolean,
 ) {
+    val tokens = LocalLucideTokens.current
+    val decryptor = LocalMediaDecryptor.current
+    val coroutineScope = rememberCoroutineScope()
     var playing by remember(filePath) { mutableStateOf(false) }
     var progress by remember(filePath) { mutableStateOf(0f) }
     var player by remember(filePath) { mutableStateOf<MediaPlayer?>(null) }
@@ -370,7 +385,7 @@ fun VoiceNotePlayerRow(
             modifier = Modifier
                 .size(36.dp)
                 .clip(CircleShape)
-                .background(if (outgoing) LucidePalette.Accent else LucidePalette.SurfaceVariant)
+                .background(if (outgoing) tokens.accent else tokens.surfaceVariant)
                 .clickable {
                     if (playing) {
                         runCatching { player?.pause() }
@@ -380,19 +395,24 @@ fun VoiceNotePlayerRow(
                         if (existing != null) {
                             runCatching { existing.start(); playing = true }
                         } else {
-                            runCatching {
-                                val mp = MediaPlayer().apply {
-                                    setDataSource(filePath)
-                                    prepare()
-                                    setOnCompletionListener {
-                                        playing = false
-                                        progress = 0f
-                                        runCatching { seekTo(0) }
+                            coroutineScope.launch {
+                                val playable = withContext(Dispatchers.IO) {
+                                    decryptor.resolvePlayableFile(filePath)
+                                } ?: return@launch
+                                runCatching {
+                                    val mp = MediaPlayer().apply {
+                                        setDataSource(playable.absolutePath)
+                                        prepare()
+                                        setOnCompletionListener {
+                                            playing = false
+                                            progress = 0f
+                                            runCatching { seekTo(0) }
+                                        }
+                                        start()
                                     }
-                                    start()
+                                    player = mp
+                                    playing = true
                                 }
-                                player = mp
-                                playing = true
                             }
                         }
                     }
@@ -402,7 +422,7 @@ fun VoiceNotePlayerRow(
             Icon(
                 imageVector = if (playing) LucideIcons.Pause else LucideIcons.Play,
                 contentDescription = if (playing) "Duraklat" else "Oynat",
-                tint = if (outgoing) LucidePalette.OnAccent else LucidePalette.Accent,
+                tint = if (outgoing) tokens.onAccent else tokens.accent,
                 modifier = Modifier.size(16.dp),
             )
         }
@@ -422,7 +442,7 @@ fun VoiceNotePlayerRow(
                             .height((6 + (level.coerceIn(15, 100) * 18) / 100).dp)
                             .clip(RoundedCornerShape(2.dp))
                             .background(
-                                if (active) LucidePalette.Accent else LucidePalette.TextSecondary.copy(alpha = 0.45f),
+                                if (active) tokens.accent else tokens.textSecondary.copy(alpha = 0.45f),
                             ),
                     )
                 }
@@ -430,7 +450,7 @@ fun VoiceNotePlayerRow(
             Spacer(Modifier.height(4.dp))
             Text(
                 text = "Sesli not · ${formatDurationMs(durationMs)}",
-                color = LucidePalette.TextSecondary,
+                color = tokens.textSecondary,
                 fontSize = 10.sp,
                 fontFamily = FontFamily.Monospace,
             )
@@ -439,18 +459,27 @@ fun VoiceNotePlayerRow(
 }
 
 /**
- * Mesaj balonu icinde sifresi cozulmus fotograf onizlemesi + tam ekran goruntuleyici.
+ * Mesaj balonu icinde bellek icinde cozulen fotograf onizlemesi + tam ekran goruntuleyici.
  */
 @Composable
 fun ImageAttachmentCard(
     filePath: String,
     fileName: String,
 ) {
+    val tokens = LocalLucideTokens.current
+    val decryptor = LocalMediaDecryptor.current
     var thumb by remember(filePath) { mutableStateOf<Bitmap?>(null) }
     var fullScreen by remember(filePath) { mutableStateOf(false) }
 
     LaunchedEffect(filePath) {
-        thumb = withContext(Dispatchers.IO) { decodeSampledBitmap(filePath, maxDim = 900) }
+        thumb = withContext(Dispatchers.IO) {
+            val bytes = decryptor.readBytes(filePath) ?: return@withContext null
+            try {
+                decodeSampledBitmapFromBytes(bytes, maxDim = 900)
+            } finally {
+                bytes.fill(0)
+            }
+        }
     }
 
     val bmp = thumb
@@ -494,12 +523,12 @@ fun ImageAttachmentCard(
                         .statusBarsPadding()
                         .padding(12.dp)
                         .clip(CircleShape)
-                        .background(LucidePalette.Background.copy(alpha = 0.78f)),
+                        .background(tokens.background.copy(alpha = 0.78f)),
                 ) {
                     Icon(
                         imageVector = LucideIcons.X,
                         contentDescription = "Kapat",
-                        tint = LucidePalette.TextPrimary,
+                        tint = tokens.textPrimary,
                     )
                 }
             }
@@ -512,11 +541,12 @@ fun FileAttachmentRow(
     fileName: String,
     sizeBytes: Long,
 ) {
+    val tokens = LocalLucideTokens.current
     Row(
         modifier = Modifier
             .fillMaxWidth()
             .clip(RoundedCornerShape(10.dp))
-            .background(LucidePalette.SurfaceVariant.copy(alpha = 0.75f))
+            .background(tokens.surfaceVariant.copy(alpha = 0.75f))
             .padding(horizontal = 10.dp, vertical = 8.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
@@ -524,13 +554,13 @@ fun FileAttachmentRow(
             modifier = Modifier
                 .size(34.dp)
                 .clip(RoundedCornerShape(8.dp))
-                .background(LucidePalette.Accent.copy(alpha = 0.16f)),
+                .background(tokens.accent.copy(alpha = 0.16f)),
             contentAlignment = Alignment.Center,
         ) {
             Icon(
                 imageVector = LucideIcons.FileText,
                 contentDescription = null,
-                tint = LucidePalette.Accent,
+                tint = tokens.accent,
                 modifier = Modifier.size(18.dp),
             )
         }
@@ -538,7 +568,7 @@ fun FileAttachmentRow(
         Column(modifier = Modifier.weight(1f)) {
             Text(
                 text = fileName,
-                color = LucidePalette.TextPrimary,
+                color = tokens.textPrimary,
                 fontSize = 13.sp,
                 fontWeight = FontWeight.Medium,
                 maxLines = 1,
@@ -546,20 +576,20 @@ fun FileAttachmentRow(
             )
             Text(
                 text = "${formatFileSize(sizeBytes)} · PQ-E2EE",
-                color = LucidePalette.TextSecondary,
+                color = tokens.textSecondary,
                 fontSize = 10.sp,
             )
         }
     }
 }
 
-private fun decodeSampledBitmap(path: String, maxDim: Int): Bitmap? = runCatching {
+private fun decodeSampledBitmapFromBytes(bytes: ByteArray, maxDim: Int): Bitmap? = runCatching {
     val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-    BitmapFactory.decodeFile(path, bounds)
+    BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
     var sample = 1
     while (bounds.outWidth / sample > maxDim || bounds.outHeight / sample > maxDim) {
         sample *= 2
     }
     val opts = BitmapFactory.Options().apply { inSampleSize = sample }
-    BitmapFactory.decodeFile(path, opts)
+    BitmapFactory.decodeByteArray(bytes, 0, bytes.size, opts)
 }.getOrNull()
