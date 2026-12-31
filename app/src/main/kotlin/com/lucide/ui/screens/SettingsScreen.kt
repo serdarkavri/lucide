@@ -113,6 +113,8 @@ fun SettingsScreen(
     onRetryCore: () -> Unit,
     secureScreenEnabled: Boolean,
     onToggleSecureScreen: (Boolean) -> Unit,
+    incognitoKeyboardEnabled: Boolean = true,
+    onToggleIncognitoKeyboard: (Boolean) -> Unit = {},
     presenceEnabled: Boolean = true,
     onTogglePresence: (Boolean) -> Unit = {},
     uiStyle: LucideUiStyle = LucideUiStyle.LIQUID_GLASS,
@@ -334,8 +336,8 @@ fun SettingsScreen(
                         icon = LucideIcons.KeyRound,
                         color = Color(0xFF34C759),
                         title = "Gizlilik ve Güvenlik",
-                        subtitle = "PIN Kilidi, Son Görülme, Ekran Koruma",
-                        keywords = "gizlilik güvenlik pin kilit şifre ekran koruma engellenenler yazıyor",
+                        subtitle = "PIN Kilidi, Gizli Klavye, Ekran Koruma",
+                        keywords = "gizlilik güvenlik pin kilit şifre ekran koruma gizli klavye ime engellenenler yazıyor",
                     ),
                     SettingsCategoryEntry(
                         section = SettingsSection.NOTIFICATIONS,
@@ -674,6 +676,13 @@ fun SettingsScreen(
                                 subtitle = "Ekran görüntüsü, kayıt ve son uygulamalar önizlemesini gizle",
                                 checked = secureScreenEnabled,
                                 onCheckedChange = onToggleSecureScreen,
+                            )
+                            LucideSectionDivider(startIndent = 16.dp)
+                            SettingsToggleRow(
+                                title = "Gizli Klavye (Öğrenmeyi Kapat)",
+                                subtitle = "Klavyenin yazdıklarınızı öğrenmesini engeller (IME_FLAG_NO_PERSONALIZED_LEARNING)",
+                                checked = incognitoKeyboardEnabled,
+                                onCheckedChange = onToggleIncognitoKeyboard,
                             )
                             LucideSectionDivider(startIndent = 16.dp)
                             SettingsToggleRow(

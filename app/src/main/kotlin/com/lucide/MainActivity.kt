@@ -7,6 +7,8 @@ import android.graphics.Color
 import android.os.Build
 import android.os.Bundle
 import android.view.WindowManager
+import android.view.inputmethod.EditorInfo
+import android.view.inputmethod.InputConnection
 import androidx.activity.ComponentActivity
 import androidx.activity.SystemBarStyle
 import androidx.activity.compose.BackHandler
@@ -30,7 +32,11 @@ import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
+import androidx.compose.ui.ExperimentalComposeUiApi
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.InterceptPlatformTextInput
+import androidx.compose.ui.platform.PlatformTextInputInterceptor
+import androidx.compose.ui.platform.PlatformTextInputMethodRequest
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
@@ -111,6 +117,7 @@ class MainActivity : ComponentActivity() {
                 uiStyle = state.uiStyle,
                 expressiveAccent = state.expressiveAccent,
             ) {
+                IncognitoKeyboardHost(enabled = state.incognitoKeyboardEnabled) {
                 CompositionLocalProvider(LocalMediaDecryptor provides mediaDecryptor) {
                     val notifPermissionLauncher = rememberLauncherForActivityResult(
                         contract = ActivityResultContracts.RequestPermission(),
@@ -281,6 +288,8 @@ class MainActivity : ComponentActivity() {
                                         onRetryCore = viewModel::retryCore,
                                         secureScreenEnabled = state.secureScreenEnabled,
                                         onToggleSecureScreen = viewModel::setSecureScreenEnabled,
+                                        incognitoKeyboardEnabled = state.incognitoKeyboardEnabled,
+                                        onToggleIncognitoKeyboard = viewModel::setIncognitoKeyboardEnabled,
                                         presenceEnabled = state.presenceEnabled,
                                         onTogglePresence = viewModel::setPresenceEnabled,
                                         uiStyle = state.uiStyle,
@@ -345,9 +354,39 @@ class MainActivity : ComponentActivity() {
                         }
                     }
                 }
+                }
             }
         }
     }
+}
+
+@OptIn(ExperimentalComposeUiApi::class)
+@Composable
+private fun IncognitoKeyboardHost(
+    enabled: Boolean,
+    content: @Composable () -> Unit,
+) {
+    val interceptor = remember(enabled) {
+        PlatformTextInputInterceptor { request, nextHandler ->
+            val wrapped = if (enabled) {
+                object : PlatformTextInputMethodRequest {
+                    override fun createInputConnection(outAttributes: EditorInfo): InputConnection {
+                        val connection = request.createInputConnection(outAttributes)
+                        outAttributes.imeOptions =
+                            outAttributes.imeOptions or EditorInfo.IME_FLAG_NO_PERSONALIZED_LEARNING
+                        return connection
+                    }
+                }
+            } else {
+                request
+            }
+            nextHandler.startInputMethod(wrapped)
+        }
+    }
+    InterceptPlatformTextInput(
+        interceptor = interceptor,
+        content = content,
+    )
 }
 
 @Composable
