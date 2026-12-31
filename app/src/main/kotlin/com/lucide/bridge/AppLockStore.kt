@@ -121,13 +121,18 @@ object AppLockStore {
             .apply()
     }
 
-    private fun lockoutDurationMs(attempts: Int): Long = when {
+    internal fun isValidPin(pin: String): Boolean =
+        pin.length == 6 && pin.all { it.isDigit() }
+
+    internal fun lockoutDurationMs(attempts: Int): Long = when {
         attempts >= 8 -> MAX_LOCKOUT_MS
         attempts == 7 -> 5L * 60L * 1000L
         attempts == 6 -> 60L * 1000L
         attempts == 5 -> 30L * 1000L
         else -> 0L
     }
+
+    internal fun deriveKey(pin: String, salt: ByteArray): ByteArray = derive(pin, salt)
 
     private fun derive(pin: String, salt: ByteArray): ByteArray {
         val chars = pin.toCharArray()

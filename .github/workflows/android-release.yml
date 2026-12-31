@@ -131,6 +131,9 @@ jobs:
             echo "has_keystore=false" >> "$GITHUB_OUTPUT"
           fi
 
+      - name: Run Android Kotlin unit tests
+        run: gradle :app:testDebugUnitTest --no-daemon
+
       - name: Build APK with Gradle
         env:
           ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
