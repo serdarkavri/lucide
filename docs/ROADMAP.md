@@ -134,3 +134,10 @@
 - [x] Android gizlilik sertleştirmesi: PBKDF2 PIN üstel bekleme + arka plan doğrulama + kapatırken PIN onayı + maskeli giriş, heap `currentMnemonic` kaldırma, `filesDir/media/` ve 24 sa `filesDir/blobs/` temizliği (`7a9bf66`, `6443bb2`)
 - [x] CI: `android-release.yml` içine `cargo clippy --locked --all-targets -- -D warnings` kapısı eklendi ve `docs/PROTOCOL.md` v0.8 senkronize edildi
 
+## Faz 10 — Nagram X Arayüz Yenileme, Diskte Şifreli Medya & Kotlin Testleri (TAMAMLANDI)
+- [x] `rust-core/src/network/`: 4.157 satırlık `network.rs` `service_client.rs`, `blobs.rs`, `codec.rs`, `gossip.rs` ve `tests.rs` alt modüllerine ayrıldı (`network.rs` 1.462 satır)
+- [x] Diskte şifreli medya (`EncryptedMediaStore.kt`): `filesDir/media/*.lmd` (`LUCIDMD1` + ChaCha20-Poly1305 `db_key`), bellek-içi görsel çözme, geçici oynatma önbelleği temizliği (`LocalMediaDecryptor`)
+- [x] `AppViewModel.kt` modülerleştirme (`AppViewModelHelpers.kt`: `MainTab`, `AppSettingsStore`, saf doğrulama/hata yardımcıları)
+- [x] Kotlin JVM birim testleri (`junit` + `org.json`): `LocalChatStoreTest`, `EncryptedMediaStoreTest`, `AppLockStoreTest` + CI `:app:testDebugUnitTest` kapısı
+- [x] Tam arayüz yenileme (Nagram X koyu arduvaz `#121A22` + `#2FA0F6` + 4 sekmeli yüzen cam alt çubuk): `ChatListScreen`, yeni `ContactsScreen`, gruplanmış `SettingsScreen`, yeni `ProfileScreen` ve tüm ekranlarda sıfır sabit `LucidePalette.*` (`LocalLucideTokens`)
+

@@ -1,38 +1,29 @@
 # STATE.md — Lucide Canlı Hafıza
 
-> Son güncelleme: 2026-12-29 — Faz 1–9 TAMAMLANDI; CI `52372671933` (`v0.1.46`) yeşil; `network.rs` modülerleştirme Adım 3 (`gossip.rs`) tamamlandı.
+> Son güncelleme: 2026-12-31 — Faz 1–10 TAMAMLANDI (Nagram X 4 sekmeli arayüz yenilemesi, diskte şifreli medya `.lmd`, `AppViewModel` modülerleştirme ve Kotlin JVM testleri).
 
 ## Aktif Faz
-- **Faz 1–9 — TAMAMLANDI** (İskelet/FFI, UI Kabuğu, Kimlik/Depolama, PQ-Hibrit E2EE, Gossip/Blobs/Sender Keys, Servis Düğümü Mesh, Etkileşim/Presence/Bildirim, Liquid Glass/PIN/Yedekleme, Güvenlik & Kararlılık Sertleştirme)
-- **Sıradaki:** `junit` + `org.json` Android birim testleri (onaylı), `AppViewModel.kt` modülerleştirme veya Android tema/şifreli medya sertleştirme
+- **Faz 1–10 — TAMAMLANDI** (İskelet/FFI, Kimlik/Depolama, PQ-Hibrit E2EE, Gossip/Blobs/Sender Keys, Servis Düğümü Mesh, Etkileşim/Presence/Bildirim, PIN/Yedekleme, Güvenlik Sertleştirme, `network.rs` Modülerleştirme, Nagram X UI + Diskte Şifreli Medya + Kotlin JVM Testleri)
+- **Sıradaki:** Yeni CI koşusunu doğrula (`:app:testDebugUnitTest` + APK); ardından isteğe bağlı `openmls` grup yükseltmesi veya `IME_FLAG_NO_PERSONALIZED_LEARNING`
 
 ## Aktif Dosyalar
-- `rust-core/src/network.rs` (1462 satır) — çekirdek `iroh` taşıma ve 1-1 DM akışı
-- `rust-core/src/network/gossip.rs` (674 satır) — `/lucide/gossip/1` topic yayını, Sender Keys E2EE ve alıcı döngüsü
-- `rust-core/src/network/blobs.rs` (287 satır) — `/lucide/blobs/1` BLAKE3 + ChaCha20-Poly1305 medya transferi
-- `rust-core/src/network/codec.rs` (309 satır) — `EnvelopeV1`/`Payload`, padding, imza, davet ve giriş yardımcıları
-- `rust-core/src/network/service_client.rs` (386 satır) — `/lucide/names/1` ve `/lucide/mailbox/1` istemcisi
-- `rust-core/src/network/tests.rs` (1120 satır) — 18 ağ/E2EE/gossip/servis düğümü entegrasyon testi
-- `rust-core/src/e2ee.rs` — PQ-Hibrit Double Ratchet + Sender Keys, replay koruması, `fsync` + rollback
-- `rust-core/src/service_node.rs` — CRDT backdate koruması, güvenilen `--peers` sync, posta kutusu kotaları, `0600` anahtar
-- `rust-core/src/ffi.rs` — UniFFI yüzeyi + `unsafe` JNI `nativePing`
-- `app/src/main/kotlin/com/lucide/bridge/AppLockStore.kt` — `PinVerifyResult`, PBKDF2 üstel kilit bekleme
-- `app/src/main/kotlin/com/lucide/viewmodel/AppViewModel.kt` — FIFO `persistExecutor`, `blockedPeers`, medya/blob temizliği, async PIN
-- `app/src/main/kotlin/com/lucide/ui/screens/{AppLockScreen,SettingsScreen}.kt` + `MainActivity.kt` — async PIN ve kaldırma onayı
-- `.github/workflows/android-release.yml` — `cargo clippy --locked --all-targets -- -D warnings` + `cargo test --locked` + APK + `lucide-node`
-- `docs/{PROTOCOL,ROADMAP,STATE}.md` — `PROTOCOL.md` v0.8 koda %100 senkron
+- `app/src/main/kotlin/com/lucide/ui/theme/{LucideTheme,LucideDesignSystem,LucideIcons}.kt` — Nagram X koyu arduvaz `#121A22`, `#2FA0F6` vurgu, `LucideFloatingBottomBar`, `LucideSearchPill`, `LucideAvatar`, `LucideGroupedCard`, `LucidePillTabStrip`
+- `app/src/main/kotlin/com/lucide/ui/screens/{ChatListScreen,ContactsScreen,SettingsScreen,ProfileScreen,ChatScreen,OnboardingScreen}.kt` — 4 sekmeli ana kabuk + sıfır sabit `LucidePalette.*`
+- `app/src/main/kotlin/com/lucide/MainActivity.kt` — 4 sekmeli yüzen alt çubuk + `LocalMediaDecryptor`
+- `app/src/main/kotlin/com/lucide/data/EncryptedMediaStore.kt` + `ui/components/MediaComponents.kt` — `filesDir/media/*.lmd` diskte şifreli medya ve geçici önizleme temizliği
+- `app/src/main/kotlin/com/lucide/viewmodel/{AppViewModel,AppViewModelHelpers}.kt` — `MainTab`, `AppSettingsStore`, medya şifreleme akışı
+- `app/src/test/kotlin/com/lucide/{data/LocalChatStoreTest,data/EncryptedMediaStoreTest,bridge/AppLockStoreTest}.kt` — Kotlin JVM birim testleri (`junit` + `org.json`)
+- `.github/workflows/android-release.yml` — `cargo clippy -- -D warnings` + `cargo test --locked` + `:app:testDebugUnitTest` + APK + `lucide-node`
+- `rust-core/src/network.rs` + `network/{gossip,blobs,codec,service_client,tests}.rs` — modüler P2P çekirdek
 
 ## Çalışan Bileşenler
 - Rust: `cargo clippy --locked --all-targets -- -D warnings` → **0 hata, 0 uyarı**
 - Rust: `cargo test --locked -- --test-threads=4` → **52 passed; 0 failed**
-- GitHub: `serdarkavri/lucide` (`origin/main`), son yeşil CI run: `52372671933` (`0f0ed93`, release `v0.1.46`)
+- GitHub: `serdarkavri/lucide` (`origin/main`), son yeşil CI run: `52460515420` (`5fdd05d`, `v0.1.47`)
 
 ## Açık Riskler / Gelecek İşler
-- Lokal ortamda Gradle `8.8` < AGP `8.13.2` (CI Gradle `8.14.3` ile doğrular).
-- Android tarafında henüz birim/UI testi (`app/src/test/`) yok; `junit` + `org.json` eklenmesi önerilir.
-- `AppViewModel.kt` (2.5k satır) ve isteğe bağlı `network.rs` `dm.rs` bölünebilir; `NativeBridge.java` ileride kaldırılabilir.
-- `filesDir/media/` dosyaları TTL/silmede temizlenir ancak diskte şifreli saklama ileri fazda ele alınabilir.
-- `openmls` yükseltmesi ve `IME_FLAG_NO_PERSONALIZED_LEARNING` klavye bayrağı gelecek iyileştirmeler arasındadır.
+- Lokal ortamda Gradle `8.8` < AGP `8.13.2` (Kotlin derleme + `:app:testDebugUnitTest` CI Gradle `8.14.3` ile doğrulanır).
+- `NativeBridge.java` ileride kaldırılabilir; `openmls` grup yükseltmesi ve `IME_FLAG_NO_PERSONALIZED_LEARNING` klavye bayrağı gelecek iyileştirmeler arasındadır.
 
 ## Sıradaki Tek Görev
-- Onay verilirse `gradle/libs.versions.toml` içine `junit` + `org.json` ekleyip Kotlin birim testlerine geç; ya da `AppViewModel.kt` modülerleştirme / Android tema & şifreli medya adımına başla (`DeepSeek V4.1 Flash | Effort: Max`).
+- Faz 10 push'unun GitHub Actions CI (`:app:testDebugUnitTest` + APK) sonucunu doğrula (`DeepSeek V4.1 Flash | Effort: Max`).
