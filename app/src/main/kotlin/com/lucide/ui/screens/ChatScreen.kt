@@ -78,6 +78,7 @@ import com.lucide.ui.components.VoiceNotePlayerRow
 import com.lucide.ui.components.VoiceNoteRecorderBar
 import com.lucide.ui.components.copyUriToMediaCache
 import com.lucide.ui.theme.LocalLucideTokens
+import com.lucide.ui.theme.LucideAvatar
 import com.lucide.ui.theme.LucideIcons
 import com.lucide.ui.theme.lucideAmbientBackdrop
 import com.lucide.ui.theme.lucideGlassSurface
@@ -284,6 +285,14 @@ fun ChatScreen(
                         tint = tokens.textPrimary,
                     )
                 }
+                LucideAvatar(
+                    name = chat.title,
+                    seed = chat.accountId ?: chat.topicId ?: chat.id,
+                    size = 38.dp,
+                    iconOverlay = if (chat.kind == ChatKind.SAVED) LucideIcons.Bookmark else null,
+                    onlineDot = chat.kind == ChatKind.CONTACT && peerOnline,
+                )
+                Spacer(Modifier.width(10.dp))
                 Column(modifier = Modifier.weight(1f)) {
                     Text(
                         text = chat.title,
