@@ -4,6 +4,23 @@ import android.net.Uri
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.animateDpAsState
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.scaleOut
+import androidx.compose.animation.shrinkVertically
+import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.slideOutHorizontally
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -51,6 +68,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.TextStyle
@@ -74,6 +92,7 @@ import com.lucide.ui.theme.LucideSearchPill
 import com.lucide.ui.theme.LucideSectionDivider
 import com.lucide.ui.theme.LucideUiStyle
 import com.lucide.ui.theme.lucideAmbientBackdrop
+import com.lucide.ui.theme.lucideBouncyClick
 import com.lucide.viewmodel.CoreStatus
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -201,7 +220,35 @@ fun SettingsScreen(
             .lucideAmbientBackdrop(tokens)
             .statusBarsPadding(),
     ) {
-        if (section == SettingsSection.ROOT) {
+        AnimatedContent(
+            targetState = section,
+            modifier = Modifier.fillMaxSize(),
+            transitionSpec = {
+                val enteringSub = targetState != SettingsSection.ROOT && initialState == SettingsSection.ROOT
+                val leavingSub = targetState == SettingsSection.ROOT && initialState != SettingsSection.ROOT
+                when {
+                    enteringSub -> (slideInHorizontally(
+                        animationSpec = tween(250, easing = FastOutSlowInEasing),
+                        initialOffsetX = { w -> w / 3 },
+                    ) + fadeIn(tween(200))) togetherWith (slideOutHorizontally(
+                        animationSpec = tween(220, easing = FastOutSlowInEasing),
+                        targetOffsetX = { w -> -w / 8 },
+                    ) + fadeOut(tween(160)))
+
+                    leavingSub -> (slideInHorizontally(
+                        animationSpec = tween(240, easing = FastOutSlowInEasing),
+                        initialOffsetX = { w -> -w / 8 },
+                    ) + fadeIn(tween(200))) togetherWith (slideOutHorizontally(
+                        animationSpec = tween(220, easing = FastOutSlowInEasing),
+                        targetOffsetX = { w -> w / 3 },
+                    ) + fadeOut(tween(160)))
+
+                    else -> fadeIn(tween(180)) togetherWith fadeOut(tween(150))
+                }
+            },
+            label = "settingsSectionTransition",
+        ) { activeSection ->
+        if (activeSection == SettingsSection.ROOT) {
             Column(
                 modifier = Modifier
                     .fillMaxSize()
@@ -287,13 +334,21 @@ fun SettingsScreen(
                 )
                 Spacer(Modifier.height(16.dp))
 
-                if (searchOpen) {
-                    LucideSearchPill(
-                        query = searchQuery,
-                        placeholder = "Ayarlarda ara…",
-                        onQueryChange = { searchQuery = it },
-                    )
-                    Spacer(Modifier.height(14.dp))
+                AnimatedVisibility(
+                    visible = searchOpen,
+                    enter = expandVertically(
+                        animationSpec = spring(dampingRatio = 0.82f, stiffness = 460f),
+                    ) + fadeIn(tween(180)),
+                    exit = shrinkVertically(tween(150)) + fadeOut(tween(130)),
+                ) {
+                    Column(modifier = Modifier.fillMaxWidth()) {
+                        LucideSearchPill(
+                            query = searchQuery,
+                            placeholder = "Ayarlarda ara…",
+                            onQueryChange = { searchQuery = it },
+                        )
+                        Spacer(Modifier.height(14.dp))
+                    }
                 }
 
                 val q = searchQuery.trim().lowercase()
@@ -393,6 +448,7 @@ fun SettingsScreen(
                 Spacer(Modifier.height(112.dp))
             }
         } else {
+            Column(modifier = Modifier.fillMaxSize()) {
             // Alt sayfa ust cubugu
             Row(
                 modifier = Modifier
@@ -410,7 +466,7 @@ fun SettingsScreen(
                 }
                 Spacer(Modifier.width(4.dp))
                 Text(
-                    text = section.title,
+                    text = activeSection.title,
                     color = tokens.textPrimary,
                     fontSize = 20.sp,
                     fontWeight = FontWeight.Bold,
@@ -424,7 +480,7 @@ fun SettingsScreen(
                     .padding(horizontal = 16.dp),
                 verticalArrangement = Arrangement.spacedBy(14.dp),
             ) {
-                when (section) {
+                when (activeSection) {
                     SettingsSection.P2P_NODE -> {
                         P2pAndServiceNodeSection(
                             transportMode = transportMode,
@@ -564,19 +620,29 @@ fun SettingsScreen(
                                 Spacer(Modifier.height(10.dp))
                                 LucideUiStyle.entries.forEach { style ->
                                     val selected = style == uiStyle
+                                    val rowBg by animateColorAsState(
+                                        targetValue = if (selected) tokens.accentContainer else Color.Transparent,
+                                        animationSpec = tween(durationMillis = 220),
+                                        label = "styleRowBg",
+                                    )
+                                    val titleColor by animateColorAsState(
+                                        targetValue = if (selected) tokens.onAccentContainer else tokens.textPrimary,
+                                        animationSpec = tween(durationMillis = 220),
+                                        label = "styleTitleColor",
+                                    )
                                     Row(
                                         modifier = Modifier
                                             .fillMaxWidth()
                                             .clip(RoundedCornerShape(14.dp))
-                                            .background(if (selected) tokens.accentContainer else Color.Transparent)
-                                            .clickable { onSelectUiStyle(style) }
+                                            .background(rowBg)
+                                            .lucideBouncyClick(pressedScale = 0.97f) { onSelectUiStyle(style) }
                                             .padding(horizontal = 12.dp, vertical = 10.dp),
                                         verticalAlignment = Alignment.CenterVertically,
                                     ) {
                                         Column(modifier = Modifier.weight(1f)) {
                                             Text(
                                                 text = style.title,
-                                                color = if (selected) tokens.onAccentContainer else tokens.textPrimary,
+                                                color = titleColor,
                                                 fontSize = 15.sp,
                                                 fontWeight = FontWeight.SemiBold,
                                             )
@@ -586,7 +652,14 @@ fun SettingsScreen(
                                                 fontSize = 12.sp,
                                             )
                                         }
-                                        if (selected) {
+                                        AnimatedVisibility(
+                                            visible = selected,
+                                            enter = scaleIn(
+                                                initialScale = 0.55f,
+                                                animationSpec = spring(dampingRatio = 0.58f, stiffness = 500f),
+                                            ) + fadeIn(tween(150)),
+                                            exit = scaleOut(targetScale = 0.6f, animationSpec = tween(120)) + fadeOut(tween(120)),
+                                        ) {
                                             Icon(
                                                 imageVector = LucideIcons.Check,
                                                 contentDescription = null,
@@ -617,31 +690,74 @@ fun SettingsScreen(
                                 ) {
                                     LucideExpressiveAccent.entries.filter { it.isAvailable() }.forEach { accent ->
                                         val selected = accent == expressiveAccent
+                                        val cardBg by animateColorAsState(
+                                            targetValue = if (selected) tokens.accentContainer else tokens.surfaceElevated,
+                                            animationSpec = tween(durationMillis = 220),
+                                            label = "accentCardBg",
+                                        )
+                                        val cardBorderColor by animateColorAsState(
+                                            targetValue = if (selected) accent.swatch else tokens.outline,
+                                            animationSpec = tween(durationMillis = 220),
+                                            label = "accentBorderColor",
+                                        )
+                                        val cardBorderWidth by animateDpAsState(
+                                            targetValue = if (selected) 1.6.dp else 0.7.dp,
+                                            animationSpec = tween(durationMillis = 200),
+                                            label = "accentBorderWidth",
+                                        )
+                                        val swatchScale by animateFloatAsState(
+                                            targetValue = if (selected) 1.15f else 1.0f,
+                                            animationSpec = spring(dampingRatio = 0.56f, stiffness = 480f),
+                                            label = "accentSwatchScale",
+                                        )
                                         Column(
                                             modifier = Modifier
                                                 .clip(RoundedCornerShape(14.dp))
-                                                .background(if (selected) tokens.accentContainer else tokens.surfaceElevated)
+                                                .background(cardBg)
                                                 .border(
-                                                    width = if (selected) 1.5.dp else 0.7.dp,
-                                                    color = if (selected) accent.swatch else tokens.outline,
+                                                    width = cardBorderWidth,
+                                                    color = cardBorderColor,
                                                     shape = RoundedCornerShape(14.dp),
                                                 )
-                                                .clickable { onSelectExpressiveAccent(accent) }
+                                                .lucideBouncyClick(pressedScale = 0.92f) {
+                                                    onSelectExpressiveAccent(accent)
+                                                }
                                                 .padding(horizontal = 12.dp, vertical = 10.dp),
                                             horizontalAlignment = Alignment.CenterHorizontally,
                                         ) {
                                             Box(
                                                 modifier = Modifier
-                                                    .size(24.dp)
+                                                    .size(26.dp)
+                                                    .graphicsLayer {
+                                                        scaleX = swatchScale
+                                                        scaleY = swatchScale
+                                                    }
                                                     .clip(CircleShape)
                                                     .background(accent.swatch),
-                                            )
+                                                contentAlignment = Alignment.Center,
+                                            ) {
+                                                AnimatedVisibility(
+                                                    visible = selected,
+                                                    enter = scaleIn(
+                                                        initialScale = 0.4f,
+                                                        animationSpec = spring(dampingRatio = 0.55f, stiffness = 520f),
+                                                    ) + fadeIn(tween(140)),
+                                                    exit = scaleOut(targetScale = 0.5f, animationSpec = tween(100)) + fadeOut(tween(100)),
+                                                ) {
+                                                    Icon(
+                                                        imageVector = LucideIcons.Check,
+                                                        contentDescription = null,
+                                                        tint = Color.White,
+                                                        modifier = Modifier.size(14.dp),
+                                                    )
+                                                }
+                                            }
                                             Spacer(Modifier.height(6.dp))
                                             Text(
                                                 text = accent.label,
                                                 color = tokens.textPrimary,
                                                 fontSize = 11.sp,
-                                                fontWeight = FontWeight.Medium,
+                                                fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
                                             )
                                         }
                                     }
@@ -839,6 +955,8 @@ fun SettingsScreen(
                 }
                 Spacer(Modifier.height(112.dp))
             }
+            }
+        }
         }
     }
 
@@ -1031,7 +1149,7 @@ private fun SettingsCategoryRow(
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .clickable(onClick = onClick)
+            .lucideBouncyClick(pressedScale = 0.975f, onClick = onClick)
             .padding(horizontal = 16.dp, vertical = 13.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
@@ -1072,7 +1190,7 @@ private fun SettingsToggleRow(
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .clickable(enabled = enabled) { onCheckedChange(!checked) }
+            .lucideBouncyClick(enabled = enabled, pressedScale = 0.98f) { onCheckedChange(!checked) }
             .padding(horizontal = 16.dp, vertical = 14.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
@@ -1153,18 +1271,28 @@ private fun P2pAndServiceNodeSection(
                 )
                 modes.forEach { (mode, label) ->
                     val selected = transportMode == mode
+                    val pillBg by animateColorAsState(
+                        targetValue = if (selected) tokens.accent else tokens.surfaceElevated,
+                        animationSpec = tween(durationMillis = 200),
+                        label = "transportModeBg",
+                    )
+                    val pillText by animateColorAsState(
+                        targetValue = if (selected) tokens.onAccent else tokens.textSecondary,
+                        animationSpec = tween(durationMillis = 200),
+                        label = "transportModeText",
+                    )
                     Box(
                         modifier = Modifier
                             .weight(1f)
                             .clip(RoundedCornerShape(12.dp))
-                            .background(if (selected) tokens.accent else tokens.surfaceElevated)
-                            .clickable { onSelectTransportMode(mode) }
+                            .background(pillBg)
+                            .lucideBouncyClick(pressedScale = 0.94f) { onSelectTransportMode(mode) }
                             .padding(vertical = 11.dp),
                         contentAlignment = Alignment.Center,
                     ) {
                         Text(
                             text = label,
-                            color = if (selected) Color.White else tokens.textSecondary,
+                            color = pillText,
                             fontSize = 13.sp,
                             fontWeight = FontWeight.SemiBold,
                         )

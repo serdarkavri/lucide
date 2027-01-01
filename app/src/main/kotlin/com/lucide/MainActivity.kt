@@ -16,6 +16,14 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.slideOutHorizontally
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -167,189 +175,232 @@ class MainActivity : ComponentActivity() {
                             onContinue = viewModel::completeOnboarding,
                             onRetry = viewModel::retryCore,
                         )
-                        state.activeChatId != null -> {
-                            val chat = state.chats.firstOrNull { it.id == state.activeChatId }
-                            if (chat != null) {
-                                val ownSenderId = (state.core as? CoreStatus.Ready)?.accountId
-                                    ?: LocalChatStore.LOCAL_SENDER_ID
-                                val knownIds = buildSet {
-                                    addAll(state.peerNames.keys)
-                                    state.chats.mapNotNullTo(this) {
-                                        if (it.id != LocalChatStore.SAVED_CHAT_ID) it.accountId else null
+                        else -> AnimatedContent(
+                            targetState = state.activeChatId,
+                            transitionSpec = {
+                                val enteringChat = targetState != null && initialState == null
+                                val leavingChat = targetState == null && initialState != null
+                                when {
+                                    enteringChat -> (slideInHorizontally(
+                                        animationSpec = tween(270, easing = FastOutSlowInEasing),
+                                        initialOffsetX = { fullWidth -> fullWidth / 3 },
+                                    ) + fadeIn(tween(220))) togetherWith (slideOutHorizontally(
+                                        animationSpec = tween(240, easing = FastOutSlowInEasing),
+                                        targetOffsetX = { fullWidth -> -fullWidth / 8 },
+                                    ) + fadeOut(tween(180)))
+
+                                    leavingChat -> (slideInHorizontally(
+                                        animationSpec = tween(260, easing = FastOutSlowInEasing),
+                                        initialOffsetX = { fullWidth -> -fullWidth / 8 },
+                                    ) + fadeIn(tween(220))) togetherWith (slideOutHorizontally(
+                                        animationSpec = tween(240, easing = FastOutSlowInEasing),
+                                        targetOffsetX = { fullWidth -> fullWidth / 3 },
+                                    ) + fadeOut(tween(170)))
+
+                                    else -> fadeIn(tween(180)) togetherWith fadeOut(tween(150))
+                                }
+                            },
+                            label = "chatScreenTransition",
+                        ) { activeChatId ->
+                            if (activeChatId != null) {
+                                val chat = state.chats.firstOrNull { it.id == activeChatId }
+                                if (chat != null) {
+                                    val ownSenderId = (state.core as? CoreStatus.Ready)?.accountId
+                                        ?: LocalChatStore.LOCAL_SENDER_ID
+                                    val knownIds = buildSet {
+                                        addAll(state.peerNames.keys)
+                                        state.chats.mapNotNullTo(this) {
+                                            if (it.id != LocalChatStore.SAVED_CHAT_ID) it.accountId else null
+                                        }
                                     }
-                                }
-                                val senderLabels = knownIds.associateWith { id ->
-                                    LocalChatStore.resolvePeerLabel(
-                                        accountId = id,
-                                        peerNames = state.peerNames,
-                                        ownAccountId = ownSenderId,
-                                        ownDisplayName = state.displayName.ifBlank { null },
+                                    val senderLabels = knownIds.associateWith { id ->
+                                        LocalChatStore.resolvePeerLabel(
+                                            accountId = id,
+                                            peerNames = state.peerNames,
+                                            ownAccountId = ownSenderId,
+                                            ownDisplayName = state.displayName.ifBlank { null },
+                                        )
+                                    }
+                                    ChatScreen(
+                                        chat = chat,
+                                        messages = state.messages.filter { it.chatId == chat.id },
+                                        ownSenderId = ownSenderId,
+                                        senderLabels = senderLabels,
+                                        sendError = state.sendError,
+                                        onDismissSendError = viewModel::clearSendError,
+                                        onRetryMessage = viewModel::retryMessage,
+                                        onRetryQueued = { viewModel.retryQueuedForChat(chat.id) },
+                                        onBack = viewModel::closeChat,
+                                        onSend = { body, replyToId -> viewModel.sendMessage(chat.id, body, replyToId) },
+                                        onSendAttachment = { path, name, mime, size, dur, wave, caption, replyToId ->
+                                            viewModel.sendAttachment(chat.id, path, name, mime, size, dur, wave, caption, replyToId)
+                                        },
+                                        onTogglePin = viewModel::togglePin,
+                                        onToggleReaction = viewModel::toggleReaction,
+                                        onEdit = viewModel::editMessage,
+                                        onSetTtl = { ttlSec -> viewModel.setChatTtl(chat.id, ttlSec) },
+                                        onDelete = viewModel::deleteMessage,
+                                        onPurgeExpired = viewModel::purgeExpiredMessages,
+                                        safetyNumberState = state.safetyNumber,
+                                        onOpenSafetyNumber = viewModel::loadSafetyNumber,
+                                        onDismissSafetyNumber = viewModel::clearSafetyNumber,
+                                        groupE2eeState = state.groupE2ee,
+                                        onOpenGroupE2ee = viewModel::loadGroupE2ee,
+                                        onRotateGroupKey = viewModel::rotateGroupKey,
+                                        onDismissGroupE2ee = viewModel::clearGroupE2ee,
+                                        peerOnline = chat.accountId?.lowercase()?.let { it in state.onlinePeers } == true,
+                                        peerLastSeenMs = chat.accountId?.lowercase()?.let { state.lastSeenPeers[it] },
+                                        peerTyping = chat.accountId?.lowercase()?.let { it in state.typingPeers } == true,
+                                        onTypingChanged = { text -> viewModel.onComposerTextChanged(chat.id, text) },
+                                        forwardTargets = state.chats.filter { target ->
+                                            target.kind != ChatKind.CHANNEL ||
+                                                target.ownerId.isNullOrBlank() ||
+                                                target.ownerId.equals(ownSenderId, ignoreCase = true)
+                                        },
+                                        onForwardMessage = viewModel::forwardMessage,
                                     )
+                                } else {
+                                    LaunchedEffect(activeChatId) { viewModel.closeChat() }
+                                    LoadingScreen()
                                 }
-                                ChatScreen(
-                                    chat = chat,
-                                    messages = state.messages.filter { it.chatId == chat.id },
-                                    ownSenderId = ownSenderId,
-                                    senderLabels = senderLabels,
-                                    sendError = state.sendError,
-                                    onDismissSendError = viewModel::clearSendError,
-                                    onRetryMessage = viewModel::retryMessage,
-                                    onRetryQueued = { viewModel.retryQueuedForChat(chat.id) },
-                                    onBack = viewModel::closeChat,
-                                    onSend = { body, replyToId -> viewModel.sendMessage(chat.id, body, replyToId) },
-                                    onSendAttachment = { path, name, mime, size, dur, wave, caption, replyToId ->
-                                        viewModel.sendAttachment(chat.id, path, name, mime, size, dur, wave, caption, replyToId)
-                                    },
-                                    onTogglePin = viewModel::togglePin,
-                                    onToggleReaction = viewModel::toggleReaction,
-                                    onEdit = viewModel::editMessage,
-                                    onSetTtl = { ttlSec -> viewModel.setChatTtl(chat.id, ttlSec) },
-                                    onDelete = viewModel::deleteMessage,
-                                    onPurgeExpired = viewModel::purgeExpiredMessages,
-                                    safetyNumberState = state.safetyNumber,
-                                    onOpenSafetyNumber = viewModel::loadSafetyNumber,
-                                    onDismissSafetyNumber = viewModel::clearSafetyNumber,
-                                    groupE2eeState = state.groupE2ee,
-                                    onOpenGroupE2ee = viewModel::loadGroupE2ee,
-                                    onRotateGroupKey = viewModel::rotateGroupKey,
-                                    onDismissGroupE2ee = viewModel::clearGroupE2ee,
-                                    peerOnline = chat.accountId?.lowercase()?.let { it in state.onlinePeers } == true,
-                                    peerLastSeenMs = chat.accountId?.lowercase()?.let { state.lastSeenPeers[it] },
-                                    peerTyping = chat.accountId?.lowercase()?.let { it in state.typingPeers } == true,
-                                    onTypingChanged = { text -> viewModel.onComposerTextChanged(chat.id, text) },
-                                    forwardTargets = state.chats.filter { target ->
-                                        target.kind != ChatKind.CHANNEL ||
-                                            target.ownerId.isNullOrBlank() ||
-                                            target.ownerId.equals(ownSenderId, ignoreCase = true)
-                                    },
-                                    onForwardMessage = viewModel::forwardMessage,
-                                )
                             } else {
-                                LaunchedEffect(state.activeChatId) { viewModel.closeChat() }
-                                LoadingScreen()
-                            }
-                        }
-                        else -> {
-                            BackHandler(enabled = state.mainTab != MainTab.CHATS) {
-                                viewModel.selectMainTab(MainTab.CHATS)
-                            }
-                            val totalUnread = remember(state.chats) {
-                                state.chats.sumOf { it.unreadCount }
-                            }
-                            val profileLabel = state.displayName.ifBlank {
-                                state.registeredUsername ?: "S"
-                            }
-                            val profileSeed = (state.core as? CoreStatus.Ready)?.accountId ?: profileLabel
+                                BackHandler(enabled = state.mainTab != MainTab.CHATS) {
+                                    viewModel.selectMainTab(MainTab.CHATS)
+                                }
+                                val totalUnread = remember(state.chats) {
+                                    state.chats.sumOf { it.unreadCount }
+                                }
+                                val profileLabel = state.displayName.ifBlank {
+                                    state.registeredUsername ?: "S"
+                                }
+                                val profileSeed = (state.core as? CoreStatus.Ready)?.accountId ?: profileLabel
 
-                            Box(modifier = Modifier.fillMaxSize()) {
-                                when (state.mainTab) {
-                                    MainTab.CHATS -> ChatListScreen(
-                                        state = state,
-                                        onQueryChange = viewModel::onQueryChange,
-                                        onFolderSelect = viewModel::onFolderSelect,
-                                        onOpenCreate = viewModel::openCreateDialog,
-                                        onDismissCreate = viewModel::dismissCreateDialog,
-                                        onClearCreateError = viewModel::clearCreateError,
-                                        onCreateChat = viewModel::createChat,
-                                        onJoinInvite = viewModel::joinByInvite,
-                                        onLookupPeer = viewModel::lookupPeerProfile,
-                                        onOpenSettings = viewModel::openSettings,
-                                        onRetryCore = viewModel::retryCore,
-                                        onOpenChat = viewModel::openChat,
-                                        onToggleChatPin = viewModel::toggleChatPin,
-                                        onToggleChatMute = viewModel::toggleChatMute,
-                                        onMarkChatRead = viewModel::markChatRead,
-                                        onClearChatHistory = viewModel::clearChatHistory,
-                                        onDeleteChat = viewModel::deleteChat,
-                                        onBlockPeer = viewModel::blockPeer,
-                                        onUnblockPeer = viewModel::unblockPeer,
-                                        renderCreateDialog = false,
-                                    )
-                                    MainTab.CONTACTS -> ContactsScreen(
-                                        state = state,
-                                        onOpenChat = viewModel::openChat,
-                                        onOpenCreate = viewModel::openCreateDialog,
-                                    )
-                                    MainTab.SETTINGS -> SettingsScreen(
-                                        core = state.core,
-                                        seedPhrase = state.seedPhrase,
-                                        restoreInProgress = state.restoreInProgress,
-                                        restoreError = state.restoreError,
-                                        restoreSuccess = state.restoreSuccess,
-                                        transportMode = state.transportMode,
-                                        p2pStatus = (state.core as? CoreStatus.Ready)?.p2pStatus,
-                                        onSelectTransportMode = viewModel::setTransportMode,
-                                        onRefreshNetwork = viewModel::refreshNetwork,
-                                        onRevealSeed = viewModel::revealSeed,
-                                        onHideSeed = viewModel::hideSeed,
-                                        onRestore = viewModel::restoreAccount,
-                                        onBack = viewModel::closeSettings,
-                                        onShowOnboarding = viewModel::reopenOnboarding,
-                                        onRetryCore = viewModel::retryCore,
-                                        secureScreenEnabled = state.secureScreenEnabled,
-                                        onToggleSecureScreen = viewModel::setSecureScreenEnabled,
-                                        incognitoKeyboardEnabled = state.incognitoKeyboardEnabled,
-                                        onToggleIncognitoKeyboard = viewModel::setIncognitoKeyboardEnabled,
-                                        presenceEnabled = state.presenceEnabled,
-                                        onTogglePresence = viewModel::setPresenceEnabled,
-                                        uiStyle = state.uiStyle,
-                                        expressiveAccent = state.expressiveAccent,
-                                        onSelectUiStyle = viewModel::setUiStyle,
-                                        onSelectExpressiveAccent = viewModel::setExpressiveAccent,
-                                        notificationsEnabled = state.notificationsEnabled,
-                                        notificationPreviewEnabled = state.notificationPreviewEnabled,
-                                        onToggleNotifications = viewModel::setNotificationsEnabled,
-                                        onToggleNotificationPreview = viewModel::setNotificationPreviewEnabled,
-                                        appLockEnabled = state.appLockEnabled,
-                                        onEnableAppLock = viewModel::enableAppLock,
-                                        onDisableAppLock = viewModel::disableAppLockWithPin,
-                                        blockedPeers = state.blockedPeers,
-                                        peerNames = state.peerNames,
-                                        onUnblockPeer = viewModel::unblockPeer,
-                                        backupStatusMessage = state.backupStatusMessage,
-                                        onExportBackup = viewModel::exportEncryptedBackup,
-                                        onImportBackup = viewModel::importEncryptedBackup,
-                                        displayName = state.displayName,
-                                        onSaveDisplayName = viewModel::updateDisplayName,
-                                        serviceNodes = state.serviceNodes,
-                                        registeredUsername = state.registeredUsername,
-                                        usernameBusy = state.usernameBusy,
-                                        usernameMessage = state.usernameMessage,
-                                        mailboxSyncMessage = state.mailboxSyncMessage,
-                                        onAddServiceNode = viewModel::addServiceNode,
-                                        onRemoveServiceNode = viewModel::removeServiceNode,
-                                        onRegisterUsername = viewModel::registerUniqueUsername,
-                                        onSyncMailbox = viewModel::syncMailboxNow,
-                                    )
-                                    MainTab.PROFILE -> ProfileScreen(
-                                        state = state,
-                                        onSaveDisplayName = viewModel::updateDisplayName,
-                                        onOpenSettings = { viewModel.selectMainTab(MainTab.SETTINGS) },
-                                        onOpenChat = viewModel::openChat,
-                                        onShowOnboarding = viewModel::reopenOnboarding,
+                                Box(modifier = Modifier.fillMaxSize()) {
+                                    AnimatedContent(
+                                        targetState = state.mainTab,
+                                        transitionSpec = {
+                                            val forward = targetState.ordinal >= initialState.ordinal
+                                            val offsetDiv = 7
+                                            (slideInHorizontally(
+                                                animationSpec = tween(250, easing = FastOutSlowInEasing),
+                                                initialOffsetX = { w -> if (forward) w / offsetDiv else -w / offsetDiv },
+                                            ) + fadeIn(tween(210))) togetherWith (slideOutHorizontally(
+                                                animationSpec = tween(220, easing = FastOutSlowInEasing),
+                                                targetOffsetX = { w -> if (forward) -w / offsetDiv else w / offsetDiv },
+                                            ) + fadeOut(tween(160)))
+                                        },
+                                        label = "mainTabTransition",
+                                    ) { tab ->
+                                        when (tab) {
+                                            MainTab.CHATS -> ChatListScreen(
+                                                state = state,
+                                                onQueryChange = viewModel::onQueryChange,
+                                                onFolderSelect = viewModel::onFolderSelect,
+                                                onOpenCreate = viewModel::openCreateDialog,
+                                                onDismissCreate = viewModel::dismissCreateDialog,
+                                                onClearCreateError = viewModel::clearCreateError,
+                                                onCreateChat = viewModel::createChat,
+                                                onJoinInvite = viewModel::joinByInvite,
+                                                onLookupPeer = viewModel::lookupPeerProfile,
+                                                onOpenSettings = viewModel::openSettings,
+                                                onRetryCore = viewModel::retryCore,
+                                                onOpenChat = viewModel::openChat,
+                                                onToggleChatPin = viewModel::toggleChatPin,
+                                                onToggleChatMute = viewModel::toggleChatMute,
+                                                onMarkChatRead = viewModel::markChatRead,
+                                                onClearChatHistory = viewModel::clearChatHistory,
+                                                onDeleteChat = viewModel::deleteChat,
+                                                onBlockPeer = viewModel::blockPeer,
+                                                onUnblockPeer = viewModel::unblockPeer,
+                                                renderCreateDialog = false,
+                                            )
+                                            MainTab.CONTACTS -> ContactsScreen(
+                                                state = state,
+                                                onOpenChat = viewModel::openChat,
+                                                onOpenCreate = viewModel::openCreateDialog,
+                                            )
+                                            MainTab.SETTINGS -> SettingsScreen(
+                                                core = state.core,
+                                                seedPhrase = state.seedPhrase,
+                                                restoreInProgress = state.restoreInProgress,
+                                                restoreError = state.restoreError,
+                                                restoreSuccess = state.restoreSuccess,
+                                                transportMode = state.transportMode,
+                                                p2pStatus = (state.core as? CoreStatus.Ready)?.p2pStatus,
+                                                onSelectTransportMode = viewModel::setTransportMode,
+                                                onRefreshNetwork = viewModel::refreshNetwork,
+                                                onRevealSeed = viewModel::revealSeed,
+                                                onHideSeed = viewModel::hideSeed,
+                                                onRestore = viewModel::restoreAccount,
+                                                onBack = viewModel::closeSettings,
+                                                onShowOnboarding = viewModel::reopenOnboarding,
+                                                onRetryCore = viewModel::retryCore,
+                                                secureScreenEnabled = state.secureScreenEnabled,
+                                                onToggleSecureScreen = viewModel::setSecureScreenEnabled,
+                                                incognitoKeyboardEnabled = state.incognitoKeyboardEnabled,
+                                                onToggleIncognitoKeyboard = viewModel::setIncognitoKeyboardEnabled,
+                                                presenceEnabled = state.presenceEnabled,
+                                                onTogglePresence = viewModel::setPresenceEnabled,
+                                                uiStyle = state.uiStyle,
+                                                expressiveAccent = state.expressiveAccent,
+                                                onSelectUiStyle = viewModel::setUiStyle,
+                                                onSelectExpressiveAccent = viewModel::setExpressiveAccent,
+                                                notificationsEnabled = state.notificationsEnabled,
+                                                notificationPreviewEnabled = state.notificationPreviewEnabled,
+                                                onToggleNotifications = viewModel::setNotificationsEnabled,
+                                                onToggleNotificationPreview = viewModel::setNotificationPreviewEnabled,
+                                                appLockEnabled = state.appLockEnabled,
+                                                onEnableAppLock = viewModel::enableAppLock,
+                                                onDisableAppLock = viewModel::disableAppLockWithPin,
+                                                blockedPeers = state.blockedPeers,
+                                                peerNames = state.peerNames,
+                                                onUnblockPeer = viewModel::unblockPeer,
+                                                backupStatusMessage = state.backupStatusMessage,
+                                                onExportBackup = viewModel::exportEncryptedBackup,
+                                                onImportBackup = viewModel::importEncryptedBackup,
+                                                displayName = state.displayName,
+                                                onSaveDisplayName = viewModel::updateDisplayName,
+                                                serviceNodes = state.serviceNodes,
+                                                registeredUsername = state.registeredUsername,
+                                                usernameBusy = state.usernameBusy,
+                                                usernameMessage = state.usernameMessage,
+                                                mailboxSyncMessage = state.mailboxSyncMessage,
+                                                onAddServiceNode = viewModel::addServiceNode,
+                                                onRemoveServiceNode = viewModel::removeServiceNode,
+                                                onRegisterUsername = viewModel::registerUniqueUsername,
+                                                onSyncMailbox = viewModel::syncMailboxNow,
+                                            )
+                                            MainTab.PROFILE -> ProfileScreen(
+                                                state = state,
+                                                onSaveDisplayName = viewModel::updateDisplayName,
+                                                onOpenSettings = { viewModel.selectMainTab(MainTab.SETTINGS) },
+                                                onOpenChat = viewModel::openChat,
+                                                onShowOnboarding = viewModel::reopenOnboarding,
+                                            )
+                                        }
+                                    }
+
+                                    LucideFloatingBottomBar(
+                                        selectedTab = state.mainTab,
+                                        totalUnread = totalUnread,
+                                        profileName = profileLabel,
+                                        profileSeed = profileSeed,
+                                        onSelectTab = viewModel::selectMainTab,
+                                        modifier = Modifier.align(Alignment.BottomCenter),
                                     )
                                 }
 
-                                LucideFloatingBottomBar(
-                                    selectedTab = state.mainTab,
-                                    totalUnread = totalUnread,
-                                    profileName = profileLabel,
-                                    profileSeed = profileSeed,
-                                    onSelectTab = viewModel::selectMainTab,
-                                    modifier = Modifier.align(Alignment.BottomCenter),
-                                )
-                            }
-
-                            if (state.createDialogVisible) {
-                                CreateChatDialog(
-                                    error = state.createError,
-                                    peerLookup = state.peerLookup,
-                                    onDismiss = viewModel::dismissCreateDialog,
-                                    onClearError = viewModel::clearCreateError,
-                                    onLookupPeer = viewModel::lookupPeerProfile,
-                                    onCreate = viewModel::createChat,
-                                    onJoinInvite = viewModel::joinByInvite,
-                                )
+                                if (state.createDialogVisible) {
+                                    CreateChatDialog(
+                                        error = state.createError,
+                                        peerLookup = state.peerLookup,
+                                        onDismiss = viewModel::dismissCreateDialog,
+                                        onClearError = viewModel::clearCreateError,
+                                        onLookupPeer = viewModel::lookupPeerProfile,
+                                        onCreate = viewModel::createChat,
+                                        onJoinInvite = viewModel::joinByInvite,
+                                    )
+                                }
                             }
                         }
                     }
