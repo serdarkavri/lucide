@@ -1,5 +1,13 @@
 package com.lucide.ui.screens
 
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.slideOutHorizontally
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -16,7 +24,6 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
@@ -59,6 +66,7 @@ import com.lucide.ui.theme.LucidePillTabStrip
 import com.lucide.ui.theme.LucideSectionDivider
 import com.lucide.ui.theme.PillTabItem
 import com.lucide.ui.theme.lucideAmbientBackdrop
+import com.lucide.ui.theme.lucideBouncyClick
 import com.lucide.ui.theme.lucideGlassSurface
 import com.lucide.viewmodel.AppUiState
 import com.lucide.viewmodel.CoreStatus
@@ -299,87 +307,104 @@ fun ProfileScreen(
             Spacer(Modifier.height(20.dp))
         }
 
-        if (selectedSection == 0) {
-            if (savedMessages.isEmpty()) {
-                item(key = "saved_empty") {
-                    ProfileEmptySection(
-                        title = "Henüz kayıtlı not yok…",
-                        subtitle = "Cihaz içi şifreli Kayıtlı Mesajlar alanına notlarınızı ve dosyalarınızı ekleyin.",
-                        ctaLabel = "Not ekle",
-                        ctaIcon = LucideIcons.Bookmark,
-                        onCta = { onOpenChat(LocalChatStore.SAVED_CHAT_ID) },
-                    )
-                }
-            } else {
-                items(savedMessages, key = { "saved_${it.id}" }) { msg ->
-                    LucideGroupedCard(
-                        modifier = Modifier
-                            .padding(bottom = 10.dp)
-                            .clickable { onOpenChat(LocalChatStore.SAVED_CHAT_ID) },
-                    ) {
-                        Column(modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp)) {
-                            Text(
-                                text = msg.body.ifBlank { msg.attachmentName ?: "Ek dosya" },
-                                color = tokens.textPrimary,
-                                fontSize = 15.sp,
-                                maxLines = 2,
-                                overflow = TextOverflow.Ellipsis,
+        item(key = "profile_section_content") {
+            AnimatedContent(
+                targetState = selectedSection,
+                transitionSpec = {
+                    val forward = targetState >= initialState
+                    (slideInHorizontally(
+                        animationSpec = tween(220, easing = FastOutSlowInEasing),
+                        initialOffsetX = { w -> if (forward) w / 7 else -w / 7 },
+                    ) + fadeIn(tween(180))) togetherWith (slideOutHorizontally(
+                        animationSpec = tween(190, easing = FastOutSlowInEasing),
+                        targetOffsetX = { w -> if (forward) -w / 7 else w / 7 },
+                    ) + fadeOut(tween(140)))
+                },
+                label = "profileSectionTransition",
+            ) { sectionIdx ->
+                Column(modifier = Modifier.fillMaxWidth()) {
+                    if (sectionIdx == 0) {
+                        if (savedMessages.isEmpty()) {
+                            ProfileEmptySection(
+                                title = "Henüz kayıtlı not yok…",
+                                subtitle = "Cihaz içi şifreli Kayıtlı Mesajlar alanına notlarınızı ve dosyalarınızı ekleyin.",
+                                ctaLabel = "Not ekle",
+                                ctaIcon = LucideIcons.Bookmark,
+                                onCta = { onOpenChat(LocalChatStore.SAVED_CHAT_ID) },
                             )
-                            Spacer(Modifier.height(4.dp))
-                            Text(
-                                text = "Kayıtlı Mesajlar · Şifreli",
-                                color = tokens.textSecondary,
-                                fontSize = 12.sp,
-                            )
+                        } else {
+                            savedMessages.forEach { msg ->
+                                LucideGroupedCard(
+                                    modifier = Modifier
+                                        .padding(bottom = 10.dp)
+                                        .lucideBouncyClick(pressedScale = 0.98f) {
+                                            onOpenChat(LocalChatStore.SAVED_CHAT_ID)
+                                        },
+                                ) {
+                                    Column(modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp)) {
+                                        Text(
+                                            text = msg.body.ifBlank { msg.attachmentName ?: "Ek dosya" },
+                                            color = tokens.textPrimary,
+                                            fontSize = 15.sp,
+                                            maxLines = 2,
+                                            overflow = TextOverflow.Ellipsis,
+                                        )
+                                        Spacer(Modifier.height(4.dp))
+                                        Text(
+                                            text = "Kayıtlı Mesajlar · Şifreli",
+                                            color = tokens.textSecondary,
+                                            fontSize = 12.sp,
+                                        )
+                                    }
+                                }
+                            }
                         }
-                    }
-                }
-            }
-        } else {
-            if (sharedMedia.isEmpty()) {
-                item(key = "media_empty") {
-                    ProfileEmptySection(
-                        title = "Henüz medya yok…",
-                        subtitle = "Sohbetlerde paylaştığınız şifreli fotoğraf, sesli not ve dosyalar burada görünür.",
-                        ctaLabel = "Notlara git",
-                        ctaIcon = LucideIcons.Camera,
-                        onCta = { onOpenChat(LocalChatStore.SAVED_CHAT_ID) },
-                    )
-                }
-            } else {
-                items(sharedMedia, key = { "media_${it.id}" }) { msg ->
-                    LucideGroupedCard(
-                        modifier = Modifier
-                            .padding(bottom = 10.dp)
-                            .clickable { onOpenChat(msg.chatId) },
-                    ) {
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(horizontal = 16.dp, vertical = 12.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            Icon(
-                                imageVector = if (msg.voiceDurationMs > 0) LucideIcons.Mic else LucideIcons.FileText,
-                                contentDescription = null,
-                                tint = tokens.accent,
-                                modifier = Modifier.size(20.dp),
+                    } else {
+                        if (sharedMedia.isEmpty()) {
+                            ProfileEmptySection(
+                                title = "Henüz medya yok…",
+                                subtitle = "Sohbetlerde paylaştığınız şifreli fotoğraf, sesli not ve dosyalar burada görünür.",
+                                ctaLabel = "Notlara git",
+                                ctaIcon = LucideIcons.Camera,
+                                onCta = { onOpenChat(LocalChatStore.SAVED_CHAT_ID) },
                             )
-                            Spacer(Modifier.width(12.dp))
-                            Column(modifier = Modifier.weight(1f)) {
-                                Text(
-                                    text = msg.attachmentName ?: "Şifreli Medya",
-                                    color = tokens.textPrimary,
-                                    fontSize = 14.sp,
-                                    fontWeight = FontWeight.Medium,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                )
-                                Text(
-                                    text = "Diskte şifreli · PQ-E2EE",
-                                    color = tokens.textSecondary,
-                                    fontSize = 12.sp,
-                                )
+                        } else {
+                            sharedMedia.forEach { msg ->
+                                LucideGroupedCard(
+                                    modifier = Modifier
+                                        .padding(bottom = 10.dp)
+                                        .lucideBouncyClick(pressedScale = 0.98f) { onOpenChat(msg.chatId) },
+                                ) {
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .padding(horizontal = 16.dp, vertical = 12.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                    ) {
+                                        Icon(
+                                            imageVector = if (msg.voiceDurationMs > 0) LucideIcons.Mic else LucideIcons.FileText,
+                                            contentDescription = null,
+                                            tint = tokens.accent,
+                                            modifier = Modifier.size(20.dp),
+                                        )
+                                        Spacer(Modifier.width(12.dp))
+                                        Column(modifier = Modifier.weight(1f)) {
+                                            Text(
+                                                text = msg.attachmentName ?: "Şifreli Medya",
+                                                color = tokens.textPrimary,
+                                                fontSize = 14.sp,
+                                                fontWeight = FontWeight.Medium,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis,
+                                            )
+                                            Text(
+                                                text = "Diskte şifreli · PQ-E2EE",
+                                                color = tokens.textSecondary,
+                                                fontSize = 12.sp,
+                                            )
+                                        }
+                                    }
+                                }
                             }
                         }
                     }
@@ -464,7 +489,7 @@ private fun ProfileActionTile(
     Column(
         modifier = modifier
             .lucideGlassSurface(shape = shape, tokens = tokens, elevated = false)
-            .clickable(onClick = onClick)
+            .lucideBouncyClick(pressedScale = 0.93f, onClick = onClick)
             .padding(vertical = 13.dp, horizontal = 8.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.Center,
@@ -499,7 +524,7 @@ private fun ProfileInfoRow(
     Column(
         modifier = Modifier
             .fillMaxWidth()
-            .clickable(onClick = onClick)
+            .lucideBouncyClick(pressedScale = 0.98f, onClick = onClick)
             .padding(horizontal = 18.dp, vertical = 13.dp),
     ) {
         Text(

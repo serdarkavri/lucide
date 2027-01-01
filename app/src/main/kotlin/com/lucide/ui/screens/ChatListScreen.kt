@@ -1,5 +1,17 @@
 package com.lucide.ui.screens
 
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.scaleOut
+import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.slideOutHorizontally
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
@@ -71,6 +83,7 @@ import com.lucide.ui.theme.LucidePillTabStrip
 import com.lucide.ui.theme.LucideSearchPill
 import com.lucide.ui.theme.PillTabItem
 import com.lucide.ui.theme.lucideAmbientBackdrop
+import com.lucide.ui.theme.lucideInteractiveScale
 import com.lucide.ui.theme.lucidePressScale
 import com.lucide.viewmodel.AppUiState
 import com.lucide.viewmodel.CoreStatus
@@ -109,7 +122,6 @@ fun ChatListScreen(
     onUnblockPeer: (String) -> Unit = {},
     renderCreateDialog: Boolean = true,
 ) {
-    val filtered = remember(state.chats, state.query, state.folder) { state.visibleChats() }
     val totalUnread = remember(state.chats) { state.chats.sumOf { it.unreadCount } }
     val tokens = LocalLucideTokens.current
     var menuChat by remember { mutableStateOf<Chat?>(null) }
@@ -256,21 +268,41 @@ fun ChatListScreen(
                         onRetry = onRetryCore,
                     )
                     is CoreStatus.Ready -> {
-                        if (filtered.isEmpty()) {
-                            EmptyState(folder = state.folder, query = state.query)
-                        } else {
-                            LazyColumn(
-                                modifier = Modifier.fillMaxSize(),
-                                contentPadding = PaddingValues(top = 4.dp, bottom = 128.dp),
-                            ) {
-                                items(filtered, key = { it.id }) { chat ->
-                                    val peerOnline = chat.accountId?.lowercase()?.let { it in state.onlinePeers } == true
-                                    ChatRowItem(
-                                        chat = chat,
-                                        isOnline = peerOnline,
-                                        onClick = { onOpenChat(chat.id) },
-                                        onLongClick = { menuChat = chat },
-                                    )
+                        AnimatedContent(
+                            targetState = state.folder,
+                            transitionSpec = {
+                                val forward = targetState.ordinal >= initialState.ordinal
+                                (slideInHorizontally(
+                                    animationSpec = tween(220, easing = FastOutSlowInEasing),
+                                    initialOffsetX = { w -> if (forward) w / 8 else -w / 8 },
+                                ) + fadeIn(tween(180))) togetherWith (slideOutHorizontally(
+                                    animationSpec = tween(190, easing = FastOutSlowInEasing),
+                                    targetOffsetX = { w -> if (forward) -w / 8 else w / 8 },
+                                ) + fadeOut(tween(140)))
+                            },
+                            label = "chatFolderTransition",
+                        ) { activeFolder ->
+                            val folderChats = remember(state.chats, activeFolder, state.query) {
+                                state.copy(folder = activeFolder).visibleChats()
+                            }
+                            if (folderChats.isEmpty()) {
+                                EmptyState(folder = activeFolder, query = state.query)
+                            } else {
+                                LazyColumn(
+                                    modifier = Modifier.fillMaxSize(),
+                                    contentPadding = PaddingValues(top = 4.dp, bottom = 128.dp),
+                                ) {
+                                    items(folderChats, key = { it.id }) { chat ->
+                                        val peerOnline = chat.accountId?.lowercase()?.let { it in state.onlinePeers } == true
+                                        Box(modifier = Modifier.animateItem()) {
+                                            ChatRowItem(
+                                                chat = chat,
+                                                isOnline = peerOnline,
+                                                onClick = { onOpenChat(chat.id) },
+                                                onLongClick = { menuChat = chat },
+                                            )
+                                        }
+                                    }
                                 }
                             }
                         }
@@ -279,22 +311,34 @@ fun ChatListScreen(
             }
         }
 
-        if (state.core is CoreStatus.Ready) {
+        AnimatedVisibility(
+            visible = state.core is CoreStatus.Ready,
+            enter = scaleIn(
+                initialScale = 0.72f,
+                animationSpec = spring(dampingRatio = 0.62f, stiffness = 460f),
+            ) + fadeIn(tween(180)),
+            exit = scaleOut(targetScale = 0.72f, animationSpec = tween(140)) + fadeOut(tween(140)),
+            modifier = Modifier
+                .align(Alignment.BottomEnd)
+                .navigationBarsPadding()
+                .padding(end = 20.dp, bottom = 92.dp),
+        ) {
+            val qrFabInteraction = remember { MutableInteractionSource() }
+            val newChatFabInteraction = remember { MutableInteractionSource() }
             Column(
-                modifier = Modifier
-                    .align(Alignment.BottomEnd)
-                    .navigationBarsPadding()
-                    .padding(end = 20.dp, bottom = 92.dp),
                 horizontalAlignment = Alignment.CenterHorizontally,
                 verticalArrangement = Arrangement.spacedBy(12.dp),
             ) {
                 SmallFloatingActionButton(
                     onClick = { quickQrScannerOpen = true },
+                    interactionSource = qrFabInteraction,
                     shape = CircleShape,
                     containerColor = tokens.surfaceElevated,
                     contentColor = tokens.textPrimary,
                     elevation = FloatingActionButtonDefaults.elevation(defaultElevation = 3.dp),
-                    modifier = Modifier.size(44.dp),
+                    modifier = Modifier
+                        .size(44.dp)
+                        .lucideInteractiveScale(qrFabInteraction, pressedScale = 0.86f),
                 ) {
                     Icon(
                         imageVector = LucideIcons.Camera,
@@ -304,11 +348,14 @@ fun ChatListScreen(
                 }
                 FloatingActionButton(
                     onClick = onOpenCreate,
+                    interactionSource = newChatFabInteraction,
                     shape = CircleShape,
                     containerColor = tokens.accent,
                     contentColor = Color.White,
                     elevation = FloatingActionButtonDefaults.elevation(defaultElevation = 4.dp),
-                    modifier = Modifier.size(56.dp),
+                    modifier = Modifier
+                        .size(56.dp)
+                        .lucideInteractiveScale(newChatFabInteraction, pressedScale = 0.88f),
                 ) {
                     Icon(
                         imageVector = LucideIcons.MessagePlus,

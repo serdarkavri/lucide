@@ -1,7 +1,10 @@
 package com.lucide.ui.screens
 
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.spring
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -31,6 +34,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
@@ -48,6 +52,8 @@ import com.lucide.ui.theme.LucideIcons
 import com.lucide.ui.theme.LucideSearchPill
 import com.lucide.ui.theme.LucideSectionDivider
 import com.lucide.ui.theme.lucideAmbientBackdrop
+import com.lucide.ui.theme.lucideBouncyClick
+import com.lucide.ui.theme.lucideInteractiveScale
 import com.lucide.viewmodel.AppUiState
 import com.lucide.viewmodel.CoreStatus
 import java.text.SimpleDateFormat
@@ -106,6 +112,11 @@ fun ContactsScreen(
                 .fillMaxSize()
                 .statusBarsPadding(),
         ) {
+            val sortRotation by animateFloatAsState(
+                targetValue = if (sortByLastSeen) 0f else 180f,
+                animationSpec = spring(dampingRatio = 0.65f, stiffness = 420f),
+                label = "contactsSortRotation",
+            )
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -123,8 +134,10 @@ fun ContactsScreen(
                     Icon(
                         imageVector = LucideIcons.SortLines,
                         contentDescription = "Sıralamayı değiştir",
-                        tint = tokens.textPrimary,
-                        modifier = Modifier.size(22.dp),
+                        tint = if (sortByLastSeen) tokens.textPrimary else tokens.accent,
+                        modifier = Modifier
+                            .size(22.dp)
+                            .graphicsLayer { rotationZ = sortRotation },
                     )
                 }
             }
@@ -223,8 +236,10 @@ fun ContactsScreen(
             }
         }
 
+        val fabInteraction = remember { MutableInteractionSource() }
         FloatingActionButton(
             onClick = onOpenCreate,
+            interactionSource = fabInteraction,
             shape = CircleShape,
             containerColor = tokens.accent,
             contentColor = Color.White,
@@ -233,7 +248,8 @@ fun ContactsScreen(
                 .align(Alignment.BottomEnd)
                 .navigationBarsPadding()
                 .padding(end = 20.dp, bottom = 92.dp)
-                .size(56.dp),
+                .size(56.dp)
+                .lucideInteractiveScale(fabInteraction, pressedScale = 0.88f),
         ) {
             Icon(
                 imageVector = LucideIcons.UserPlus,
@@ -265,7 +281,7 @@ private fun ContactQuickActionRow(
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .clickable(onClick = onClick)
+            .lucideBouncyClick(pressedScale = 0.975f, onClick = onClick)
             .padding(horizontal = 16.dp, vertical = 13.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
@@ -291,7 +307,7 @@ private fun ContactListRow(
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .clickable(onClick = onClick)
+            .lucideBouncyClick(pressedScale = 0.975f, onClick = onClick)
             .padding(horizontal = 16.dp, vertical = 10.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
