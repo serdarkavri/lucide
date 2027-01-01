@@ -16,12 +16,12 @@
 ## Çalışan Bileşenler
 - Rust: `cargo clippy --locked --all-targets -- -D warnings` → **0 hata, 0 uyarı**
 - Rust: `cargo test --locked -- --test-threads=4` → **52 passed; 0 failed**
-- Android: CI `:app:testDebugUnitTest` + imzalı APK (`arm64-v8a`) doğrulanıyor
-- GitHub: `serdarkavri/lucide` (`origin/main`), önceki yeşil CI: `53029656106` (`v0.1.49`)
+- Android: CI `:app:testDebugUnitTest` + imzalı APK (`arm64-v8a`) yeşil
+- GitHub: `serdarkavri/lucide` (`origin/main`), son yeşil CI run: `53065257750` (`2f80db6`, release `v0.1.51`, 3/3 job yeşil)
 
 ## Açık Riskler / Gelecek İşler
 - Lokal ortamda Gradle `8.8` < AGP `8.13.2` (Kotlin derleme + `:app:testDebugUnitTest` CI Gradle `8.14.3` ile doğrulanır).
 - İleride isteğe bağlı: `openmls` grup E2EE yükseltmesi (`DeepSeek V4 Pro | Effort: Max`).
 
 ## Sıradaki Tek Görev
-- Faz 12 CI koşusu yeşil olunca yeni APK üzerinde balon paletini ve sekme/buton/seçenek animasyonlarını test et; gerekirse `openmls` grup E2EE fazına geç (`DeepSeek V4 Pro | Effort: Max`).
+- `Lucide v0.1.51` APK üzerinde Nagram X balon paletini ve sekme/buton/seçenek animasyonlarını test et; gerekirse `openmls` grup E2EE fazına geç (`DeepSeek V4 Pro | Effort: Max`).
