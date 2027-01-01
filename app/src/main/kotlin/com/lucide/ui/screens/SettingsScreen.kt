@@ -736,7 +736,7 @@ fun SettingsScreen(
                                                     .background(accent.swatch),
                                                 contentAlignment = Alignment.Center,
                                             ) {
-                                                AnimatedVisibility(
+                                                androidx.compose.animation.AnimatedVisibility(
                                                     visible = selected,
                                                     enter = scaleIn(
                                                         initialScale = 0.4f,
