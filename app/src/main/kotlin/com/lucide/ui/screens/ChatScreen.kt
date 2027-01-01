@@ -7,12 +7,27 @@ import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.core.content.ContextCompat
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.animateDpAsState
+import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.scaleOut
+import androidx.compose.animation.shrinkVertically
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.LocalIndication
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -81,7 +96,9 @@ import com.lucide.ui.theme.LocalLucideTokens
 import com.lucide.ui.theme.LucideAvatar
 import com.lucide.ui.theme.LucideIcons
 import com.lucide.ui.theme.lucideAmbientBackdrop
+import com.lucide.ui.theme.lucideBouncyClick
 import com.lucide.ui.theme.lucideGlassSurface
+import com.lucide.ui.theme.lucideInteractiveScale
 import com.lucide.viewmodel.GroupE2eeState
 import com.lucide.viewmodel.SafetyNumberState
 import kotlinx.coroutines.Dispatchers
@@ -94,9 +111,6 @@ import java.util.Calendar
 import java.util.Date
 import java.util.Locale
 
-private val OutgoingBubble = Color(0xFF123A29)
-private val OutgoingBubbleBorder = Color(0xFF1F5C43)
-private val OutgoingQuote = Color(0xFF0C2A1D)
 private val QuickReactions = listOf("👍", "❤️", "😂", "😮", "😢", "🔥")
 private val SenderColors = listOf(
     Color(0xFF31F196),
@@ -509,7 +523,13 @@ fun ChatScreen(
                 }
             }
 
-            if (searchOpen) {
+            AnimatedVisibility(
+                visible = searchOpen,
+                enter = expandVertically(
+                    animationSpec = spring(dampingRatio = 0.82f, stiffness = 460f),
+                ) + fadeIn(tween(180)),
+                exit = shrinkVertically(tween(160)) + fadeOut(tween(140)),
+            ) {
                 Box(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -608,48 +628,56 @@ fun ChatScreen(
                 }
             }
 
-            if (pinned != null) {
-                Surface(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 12.dp, vertical = 4.dp)
-                        .clip(RoundedCornerShape(10.dp))
-                        .clickable {
-                            val index = sorted.indexOfFirst { it.id == pinned.id }
-                            if (index >= 0) {
-                                scope.launch { listState.animateScrollToItem(index) }
-                            }
-                        },
-                    color = tokens.surfaceVariant,
-                    shape = RoundedCornerShape(10.dp),
-                    border = BorderStroke(1.dp, tokens.outline),
-                ) {
-                    Row(
-                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp),
-                        verticalAlignment = Alignment.CenterVertically,
+            AnimatedVisibility(
+                visible = pinned != null,
+                enter = expandVertically(
+                    animationSpec = spring(dampingRatio = 0.82f, stiffness = 460f),
+                ) + fadeIn(tween(180)),
+                exit = shrinkVertically(tween(160)) + fadeOut(tween(140)),
+            ) {
+                pinned?.let { pinnedMsg ->
+                    Surface(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 12.dp, vertical = 4.dp)
+                            .clip(RoundedCornerShape(10.dp))
+                            .lucideBouncyClick(pressedScale = 0.98f) {
+                                val index = sorted.indexOfFirst { it.id == pinnedMsg.id }
+                                if (index >= 0) {
+                                    scope.launch { listState.animateScrollToItem(index) }
+                                }
+                            },
+                        color = tokens.surfaceVariant,
+                        shape = RoundedCornerShape(10.dp),
+                        border = BorderStroke(1.dp, tokens.outline),
                     ) {
-                        Icon(
-                            imageVector = LucideIcons.Pin,
-                            contentDescription = "Sabitlenmiş mesaj",
-                            tint = tokens.accent,
-                            modifier = Modifier.size(14.dp),
-                        )
-                        Spacer(Modifier.width(9.dp))
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text(
-                                text = "SABİTLENMİŞ MESAJ",
-                                color = tokens.accent,
-                                fontSize = 9.sp,
-                                fontWeight = FontWeight.SemiBold,
-                                letterSpacing = 0.8.sp,
+                        Row(
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Icon(
+                                imageVector = LucideIcons.Pin,
+                                contentDescription = "Sabitlenmiş mesaj",
+                                tint = tokens.accent,
+                                modifier = Modifier.size(14.dp),
                             )
-                            Text(
-                                text = pinned.body,
-                                color = tokens.textPrimary,
-                                fontSize = 12.sp,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                            )
+                            Spacer(Modifier.width(9.dp))
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = "SABİTLENMİŞ MESAJ",
+                                    color = tokens.accent,
+                                    fontSize = 9.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    letterSpacing = 0.8.sp,
+                                )
+                                Text(
+                                    text = pinnedMsg.body,
+                                    color = tokens.textPrimary,
+                                    fontSize = 12.sp,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            }
                         }
                     }
                 }
@@ -681,6 +709,7 @@ fun ChatScreen(
                                 senderLabel = senderLabels[message.senderId]
                                     ?: LocalChatStore.shortAccountId(message.senderId),
                                 highlighted = message.id == activeMatchMessageId,
+                                modifier = Modifier.animateItem(),
                                 onTapQueued = {
                                     Toast.makeText(context, "Tekrar gönderiliyor…", Toast.LENGTH_SHORT).show()
                                     onRetryMessage(message.id)
@@ -707,104 +736,119 @@ fun ChatScreen(
                         .background(tokens.outline),
                 )
 
-                val reply = replyTarget
-                if (reply != null) {
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(start = 12.dp, end = 12.dp, top = 8.dp)
-                            .clip(RoundedCornerShape(10.dp))
-                            .background(tokens.surfaceVariant)
-                            .padding(start = 10.dp, top = 8.dp, bottom = 8.dp, end = 6.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Icon(
-                            imageVector = LucideIcons.Reply,
-                            contentDescription = null,
-                            tint = tokens.accent,
-                            modifier = Modifier.size(16.dp),
-                        )
-                        Spacer(Modifier.width(8.dp))
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text(
-                                text = "YANIT",
-                                color = tokens.accent,
-                                fontSize = 9.sp,
-                                fontWeight = FontWeight.SemiBold,
-                                letterSpacing = 0.8.sp,
-                            )
-                            Text(
-                                text = reply.body,
-                                color = tokens.textPrimary,
-                                fontSize = 12.sp,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                            )
-                        }
-                        Box(
+                AnimatedVisibility(
+                    visible = replyTarget != null,
+                    enter = expandVertically(
+                        animationSpec = spring(dampingRatio = 0.82f, stiffness = 460f),
+                    ) + fadeIn(tween(160)),
+                    exit = shrinkVertically(tween(140)) + fadeOut(tween(120)),
+                ) {
+                    replyTarget?.let { reply ->
+                        Row(
                             modifier = Modifier
-                                .size(26.dp)
-                                .clip(CircleShape)
-                                .clickable { replyTarget = null },
-                            contentAlignment = Alignment.Center,
+                                .fillMaxWidth()
+                                .padding(start = 12.dp, end = 12.dp, top = 8.dp)
+                                .clip(RoundedCornerShape(10.dp))
+                                .background(tokens.surfaceVariant)
+                                .padding(start = 10.dp, top = 8.dp, bottom = 8.dp, end = 6.dp),
+                            verticalAlignment = Alignment.CenterVertically,
                         ) {
                             Icon(
-                                imageVector = LucideIcons.X,
-                                contentDescription = "Yanıtı iptal et",
-                                tint = tokens.textSecondary,
-                                modifier = Modifier.size(15.dp),
+                                imageVector = LucideIcons.Reply,
+                                contentDescription = null,
+                                tint = tokens.accent,
+                                modifier = Modifier.size(16.dp),
                             )
+                            Spacer(Modifier.width(8.dp))
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = "YANIT",
+                                    color = tokens.accent,
+                                    fontSize = 9.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    letterSpacing = 0.8.sp,
+                                )
+                                Text(
+                                    text = reply.body,
+                                    color = tokens.textPrimary,
+                                    fontSize = 12.sp,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            }
+                            Box(
+                                modifier = Modifier
+                                    .size(26.dp)
+                                    .clip(CircleShape)
+                                    .lucideBouncyClick(pressedScale = 0.85f) { replyTarget = null },
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                Icon(
+                                    imageVector = LucideIcons.X,
+                                    contentDescription = "Yanıtı iptal et",
+                                    tint = tokens.textSecondary,
+                                    modifier = Modifier.size(15.dp),
+                                )
+                            }
                         }
                     }
                 }
 
-                editTarget?.let { editing ->
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .background(tokens.surfaceVariant)
-                            .padding(horizontal = 12.dp, vertical = 7.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Box(
+                AnimatedVisibility(
+                    visible = editTarget != null,
+                    enter = expandVertically(
+                        animationSpec = spring(dampingRatio = 0.82f, stiffness = 460f),
+                    ) + fadeIn(tween(160)),
+                    exit = shrinkVertically(tween(140)) + fadeOut(tween(120)),
+                ) {
+                    editTarget?.let { editing ->
+                        Row(
                             modifier = Modifier
-                                .width(2.dp)
-                                .height(26.dp)
-                                .background(tokens.accent),
-                        )
-                        Spacer(Modifier.width(9.dp))
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text(
-                                text = "DÜZENLENİYOR",
-                                color = tokens.accent,
-                                fontSize = 9.sp,
-                                fontWeight = FontWeight.SemiBold,
-                                letterSpacing = 0.8.sp,
-                            )
-                            Text(
-                                text = editing.body,
-                                color = tokens.textPrimary,
-                                fontSize = 12.sp,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                            )
-                        }
-                        Box(
-                            modifier = Modifier
-                                .size(26.dp)
-                                .clip(CircleShape)
-                                .clickable {
-                                    editTarget = null
-                                    input = ""
-                                },
-                            contentAlignment = Alignment.Center,
+                                .fillMaxWidth()
+                                .background(tokens.surfaceVariant)
+                                .padding(horizontal = 12.dp, vertical = 7.dp),
+                            verticalAlignment = Alignment.CenterVertically,
                         ) {
-                            Icon(
-                                imageVector = LucideIcons.X,
-                                contentDescription = "Düzenlemeyi iptal et",
-                                tint = tokens.textSecondary,
-                                modifier = Modifier.size(15.dp),
+                            Box(
+                                modifier = Modifier
+                                    .width(2.dp)
+                                    .height(26.dp)
+                                    .background(tokens.accent),
                             )
+                            Spacer(Modifier.width(9.dp))
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = "DÜZENLENİYOR",
+                                    color = tokens.accent,
+                                    fontSize = 9.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    letterSpacing = 0.8.sp,
+                                )
+                                Text(
+                                    text = editing.body,
+                                    color = tokens.textPrimary,
+                                    fontSize = 12.sp,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            }
+                            Box(
+                                modifier = Modifier
+                                    .size(26.dp)
+                                    .clip(CircleShape)
+                                    .lucideBouncyClick(pressedScale = 0.85f) {
+                                        editTarget = null
+                                        input = ""
+                                    },
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                Icon(
+                                    imageVector = LucideIcons.X,
+                                    contentDescription = "Düzenlemeyi iptal et",
+                                    tint = tokens.textSecondary,
+                                    modifier = Modifier.size(15.dp),
+                                )
+                            }
                         }
                     }
                 }
@@ -873,9 +917,14 @@ fun ChatScreen(
                         verticalAlignment = Alignment.Bottom,
                     ) {
                     if (canAttachMedia) {
-                        IconButton(
-                            onClick = { filePickerLauncher.launch(arrayOf("*/*")) },
-                            modifier = Modifier.size(44.dp),
+                        Box(
+                            modifier = Modifier
+                                .size(44.dp)
+                                .clip(CircleShape)
+                                .lucideBouncyClick(pressedScale = 0.86f) {
+                                    filePickerLauncher.launch(arrayOf("*/*"))
+                                },
+                            contentAlignment = Alignment.Center,
                         ) {
                             Icon(
                                 imageVector = LucideIcons.Paperclip,
@@ -920,13 +969,39 @@ fun ChatScreen(
                     Spacer(Modifier.width(8.dp))
                     val canSend = input.isNotBlank()
                     val isEditing = editTarget != null
-                    if (canSend || !canAttachMedia || isEditing) {
-                        Box(
-                            modifier = Modifier
-                                .size(46.dp)
-                                .clip(CircleShape)
-                                .background(if (canSend) tokens.accent else tokens.surfaceVariant)
-                                .clickable(enabled = canSend) {
+                    val showSendMode = canSend || !canAttachMedia || isEditing
+                    val sendButtonBg by animateColorAsState(
+                        targetValue = when {
+                            showSendMode && canSend -> tokens.accent
+                            else -> tokens.surfaceVariant
+                        },
+                        animationSpec = tween(durationMillis = 190),
+                        label = "composerActionBg",
+                    )
+                    val sendIconTint by animateColorAsState(
+                        targetValue = when {
+                            showSendMode && canSend -> tokens.onAccent
+                            showSendMode -> tokens.textSecondary
+                            else -> tokens.accent
+                        },
+                        animationSpec = tween(durationMillis = 190),
+                        label = "composerActionTint",
+                    )
+                    val actionKey = when {
+                        isEditing -> 2
+                        showSendMode -> 1
+                        else -> 0
+                    }
+                    Box(
+                        modifier = Modifier
+                            .size(46.dp)
+                            .clip(CircleShape)
+                            .background(sendButtonBg)
+                            .lucideBouncyClick(
+                                enabled = !showSendMode || canSend,
+                                pressedScale = 0.86f,
+                            ) {
+                                if (showSendMode) {
                                     val editing = editTarget
                                     if (editing != null) {
                                         onEdit(editing.id, input.trim())
@@ -938,23 +1013,7 @@ fun ChatScreen(
                                         input = ""
                                         replyTarget = null
                                     }
-                                },
-                            contentAlignment = Alignment.Center,
-                        ) {
-                            Icon(
-                                imageVector = if (isEditing) LucideIcons.Check else LucideIcons.Send,
-                                contentDescription = if (isEditing) "Kaydet" else "Gönder",
-                                tint = if (canSend) tokens.onAccent else tokens.textSecondary,
-                                modifier = Modifier.size(20.dp),
-                            )
-                        }
-                    } else {
-                        Box(
-                            modifier = Modifier
-                                .size(46.dp)
-                                .clip(CircleShape)
-                                .background(tokens.surfaceVariant)
-                                .clickable {
+                                } else {
                                     val granted = ContextCompat.checkSelfPermission(
                                         context,
                                         Manifest.permission.RECORD_AUDIO,
@@ -964,13 +1023,36 @@ fun ChatScreen(
                                     } else {
                                         micPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
                                     }
-                                },
-                            contentAlignment = Alignment.Center,
-                        ) {
+                                }
+                            },
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        AnimatedContent(
+                            targetState = actionKey,
+                            transitionSpec = {
+                                (scaleIn(
+                                    initialScale = 0.65f,
+                                    animationSpec = spring(dampingRatio = 0.60f, stiffness = 540f),
+                                ) + fadeIn(tween(150))) togetherWith
+                                    (scaleOut(
+                                        targetScale = 0.65f,
+                                        animationSpec = tween(110),
+                                    ) + fadeOut(tween(110)))
+                            },
+                            label = "composerActionIcon",
+                        ) { mode ->
                             Icon(
-                                imageVector = LucideIcons.Mic,
-                                contentDescription = "Sesli not kaydet",
-                                tint = tokens.accent,
+                                imageVector = when (mode) {
+                                    2 -> LucideIcons.Check
+                                    1 -> LucideIcons.Send
+                                    else -> LucideIcons.Mic
+                                },
+                                contentDescription = when (mode) {
+                                    2 -> "Kaydet"
+                                    1 -> "Gönder"
+                                    else -> "Sesli not kaydet"
+                                },
+                                tint = sendIconTint,
                                 modifier = Modifier.size(20.dp),
                             )
                         }
@@ -1066,7 +1148,7 @@ fun ChatScreen(
                                     .background(
                                         if (mine) tokens.accent.copy(alpha = 0.22f) else tokens.surfaceVariant,
                                     )
-                                    .clickable {
+                                    .lucideBouncyClick(pressedScale = 0.84f) {
                                         onToggleReaction(target.id, emoji)
                                         actionTarget = null
                                     },
@@ -1217,20 +1299,42 @@ private fun MessageBubble(
     showSender: Boolean = false,
     senderLabel: String? = null,
     highlighted: Boolean = false,
+    modifier: Modifier = Modifier,
     onTapQueued: () -> Unit,
     onLongPress: () -> Unit,
     onToggleReaction: (String) -> Unit,
 ) {
     val tokens = LocalLucideTokens.current
     val outgoing = message.senderId == ownSenderId
+    val bubbleAccent = if (outgoing) tokens.outgoingAccent else tokens.accent
+    val bubbleMeta = if (outgoing) tokens.outgoingMeta else tokens.textSecondary
     val bubbleShape = RoundedCornerShape(
         topStart = tokens.bubbleRadius,
         topEnd = tokens.bubbleRadius,
         bottomStart = if (outgoing) tokens.bubbleRadius else 5.dp,
         bottomEnd = if (outgoing) 5.dp else tokens.bubbleRadius,
     )
+    val bubbleInteraction = remember { MutableInteractionSource() }
+    val borderWidth by animateDpAsState(
+        targetValue = when {
+            highlighted -> 1.8.dp
+            tokens.isLiquidGlass -> 0.85.dp
+            else -> 1.dp
+        },
+        animationSpec = tween(durationMillis = 180),
+        label = "bubbleBorderWidth",
+    )
+    val borderColor by animateColorAsState(
+        targetValue = when {
+            highlighted -> tokens.accent
+            outgoing -> tokens.outgoingBubbleBorder
+            else -> tokens.incomingBubbleBorder
+        },
+        animationSpec = tween(durationMillis = 200),
+        label = "bubbleBorderColor",
+    )
     Row(
-        modifier = Modifier.fillMaxWidth(),
+        modifier = modifier.fillMaxWidth(),
         horizontalArrangement = if (outgoing) Arrangement.End else Arrangement.Start,
     ) {
         Column(
@@ -1239,8 +1343,11 @@ private fun MessageBubble(
         ) {
             Surface(
                 modifier = Modifier
+                    .lucideInteractiveScale(bubbleInteraction, pressedScale = 0.975f)
                     .clip(bubbleShape)
                     .combinedClickable(
+                        interactionSource = bubbleInteraction,
+                        indication = LocalIndication.current,
                         onClick = {
                             if (outgoing && message.status == MessageStatus.QUEUED) {
                                 onTapQueued()
@@ -1251,19 +1358,11 @@ private fun MessageBubble(
                 color = if (outgoing) tokens.outgoingBubble else tokens.incomingBubble,
                 shape = bubbleShape,
                 border = BorderStroke(
-                    width = when {
-                        highlighted -> 1.6.dp
-                        tokens.isLiquidGlass -> 0.9.dp
-                        else -> 1.dp
-                    },
-                    color = when {
-                        highlighted -> tokens.accent
-                        outgoing -> tokens.outgoingBubbleBorder
-                        else -> tokens.incomingBubbleBorder
-                    },
+                    width = borderWidth,
+                    color = borderColor,
                 ),
             ) {
-                Column(modifier = Modifier.padding(horizontal = 11.dp, vertical = 8.dp)) {
+                Column(modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)) {
                     if (!outgoing && showSender && !senderLabel.isNullOrBlank()) {
                         Text(
                             text = senderLabel,
@@ -1279,8 +1378,8 @@ private fun MessageBubble(
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .clip(RoundedCornerShape(8.dp))
-                                .background(if (outgoing) OutgoingQuote else tokens.surfaceVariant)
+                                .clip(RoundedCornerShape(9.dp))
+                                .background(if (outgoing) tokens.outgoingQuote else tokens.surfaceVariant)
                                 .padding(horizontal = 8.dp, vertical = 6.dp),
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
@@ -1289,13 +1388,13 @@ private fun MessageBubble(
                                     .width(3.dp)
                                     .height(28.dp)
                                     .clip(RoundedCornerShape(2.dp))
-                                    .background(tokens.accent),
+                                    .background(bubbleAccent),
                             )
                             Spacer(Modifier.width(8.dp))
                             Column(modifier = Modifier.weight(1f)) {
                                 Text(
                                     text = "YANIT",
-                                    color = tokens.accent,
+                                    color = bubbleAccent,
                                     fontSize = 9.sp,
                                     fontWeight = FontWeight.SemiBold,
                                     letterSpacing = 0.8.sp,
@@ -1303,7 +1402,7 @@ private fun MessageBubble(
                                 Spacer(Modifier.height(2.dp))
                                 Text(
                                     text = repliedMessage?.body ?: "Silinmiş mesaj",
-                                    color = if (repliedMessage != null) tokens.textPrimary else tokens.textSecondary,
+                                    color = if (repliedMessage != null) tokens.textPrimary else bubbleMeta,
                                     fontSize = 12.sp,
                                     maxLines = 2,
                                     overflow = TextOverflow.Ellipsis,
@@ -1340,7 +1439,7 @@ private fun MessageBubble(
                         Text(
                             text = message.body,
                             color = tokens.textPrimary,
-                            fontSize = 14.sp,
+                            fontSize = 14.5.sp,
                             lineHeight = 20.sp,
                         )
                     }
@@ -1353,7 +1452,7 @@ private fun MessageBubble(
                             Icon(
                                 imageVector = LucideIcons.Pin,
                                 contentDescription = "Sabitlendi",
-                                tint = tokens.accent,
+                                tint = bubbleAccent,
                                 modifier = Modifier.size(11.dp),
                             )
                             Spacer(Modifier.width(4.dp))
@@ -1362,13 +1461,13 @@ private fun MessageBubble(
                             Icon(
                                 imageVector = LucideIcons.Clock,
                                 contentDescription = "Süreli mesaj",
-                                tint = tokens.accent,
+                                tint = bubbleAccent,
                                 modifier = Modifier.size(11.dp),
                             )
                             Spacer(Modifier.width(2.dp))
                             Text(
                                 text = ttlLabel(message.ttlSec),
-                                color = tokens.accent,
+                                color = bubbleAccent,
                                 fontSize = 10.sp,
                                 fontWeight = FontWeight.SemiBold,
                             )
@@ -1377,13 +1476,13 @@ private fun MessageBubble(
                         if (message.editedAtMs != null) {
                             Text(
                                 text = "düzenlendi · ",
-                                color = tokens.textSecondary,
+                                color = bubbleMeta,
                                 fontSize = 10.sp,
                             )
                         }
                         Text(
                             text = formatMessageTime(message.timestampMs),
-                            color = tokens.textSecondary,
+                            color = bubbleMeta,
                             fontSize = 10.sp,
                         )
                         if (outgoing) {
@@ -1392,26 +1491,26 @@ private fun MessageBubble(
                                 MessageStatus.LOCAL_SAVED -> Icon(
                                     imageVector = LucideIcons.Check,
                                     contentDescription = "Yerel kayıtlı",
-                                    tint = tokens.accent,
+                                    tint = bubbleAccent,
                                     modifier = Modifier.size(12.dp),
                                 )
                                 MessageStatus.DELIVERED -> Icon(
                                     imageVector = LucideIcons.Check,
                                     contentDescription = "İletildi",
-                                    tint = tokens.textSecondary,
+                                    tint = bubbleMeta,
                                     modifier = Modifier.size(12.dp),
                                 )
                                 MessageStatus.READ -> Row(verticalAlignment = Alignment.CenterVertically) {
                                     Icon(
                                         imageVector = LucideIcons.Check,
                                         contentDescription = "Okundu",
-                                        tint = tokens.accent,
+                                        tint = bubbleAccent,
                                         modifier = Modifier.size(12.dp),
                                     )
                                     Icon(
                                         imageVector = LucideIcons.Check,
                                         contentDescription = null,
-                                        tint = tokens.accent,
+                                        tint = bubbleAccent,
                                         modifier = Modifier
                                             .size(12.dp)
                                             .offset(x = (-6).dp),
@@ -1420,7 +1519,7 @@ private fun MessageBubble(
                                 MessageStatus.QUEUED -> Icon(
                                     imageVector = LucideIcons.Clock,
                                     contentDescription = "Kuyrukta",
-                                    tint = tokens.textSecondary,
+                                    tint = bubbleMeta,
                                     modifier = Modifier.size(12.dp),
                                 )
                             }
@@ -1437,13 +1536,23 @@ private fun MessageBubble(
                 ) {
                     message.reactions.forEach { (emoji, senders) ->
                         val mine = ownSenderId in senders
+                        val chipBg by animateColorAsState(
+                            targetValue = if (mine) tokens.accent.copy(alpha = 0.20f) else tokens.surfaceVariant,
+                            animationSpec = tween(durationMillis = 180),
+                            label = "reactionBg",
+                        )
+                        val chipBorder by animateColorAsState(
+                            targetValue = if (mine) tokens.accent else tokens.outline,
+                            animationSpec = tween(durationMillis = 180),
+                            label = "reactionBorder",
+                        )
                         Surface(
                             modifier = Modifier
                                 .clip(RoundedCornerShape(50))
-                                .clickable { onToggleReaction(emoji) },
-                            color = if (mine) tokens.accent.copy(alpha = 0.18f) else tokens.surfaceVariant,
+                                .lucideBouncyClick(pressedScale = 0.90f) { onToggleReaction(emoji) },
+                            color = chipBg,
                             shape = RoundedCornerShape(50),
-                            border = BorderStroke(1.dp, if (mine) tokens.accent else tokens.outline),
+                            border = BorderStroke(1.dp, chipBorder),
                         ) {
                             Row(
                                 modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
@@ -1477,7 +1586,7 @@ private fun ActionDialogRow(
         modifier = Modifier
             .fillMaxWidth()
             .clip(RoundedCornerShape(10.dp))
-            .clickable(onClick = onClick)
+            .lucideBouncyClick(pressedScale = 0.96f, onClick = onClick)
             .padding(horizontal = 6.dp, vertical = 10.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
