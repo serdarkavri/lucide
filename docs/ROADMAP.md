@@ -146,3 +146,8 @@
 - [x] Global Gizli Klavye (`EditorInfo.IME_FLAG_NO_PERSONALIZED_LEARNING`): `MainActivity` `IncognitoKeyboardHost` (`InterceptPlatformTextInput`) varsayılan açık + Ayarlar → **Gizlilik ve Güvenlik** aç/kapa anahtarı (`AppSettingsStore`)
 - [x] `ChatScreen` üst çubuğuna `38.dp` Nagram X `LucideAvatar` (Kayıtlı Mesajlar rozeti ve çevrimiçi noktası) eklendi
 
+## Faz 12 — Nagram X Balon Uyumu & Sekme/Buton/Seçenek Animasyonları (TAMAMLANDI)
+- [x] Nagram X balon paleti (`LucideStyleTokens`: `outgoingBubble`, `outgoingQuote`, `outgoingMeta`, `outgoingAccent` + `ChatScreen` eski yeşil sabitlerinin temizlenmesi ve arama vurgu kenarlık animasyonu)
+- [x] Sekme & ekran geçişleri: `LucideFloatingBottomBar` kayan cam aktif kapsül + yaylı ikon ölçek/yükselme, `MainActivity` 4 sekme ve sohbet aç/kapa `AnimatedContent`, `ChatListScreen` klasör geçişi, `ProfileScreen` sekme geçişi ve `SettingsScreen` alt sayfa kayma geçişi
+- [x] Buton & seçenek animasyonları: `lucideInteractiveScale` / `lucideBouncyClick` yaylı basma (`ChatScreen` Gönder↔Mikrofon `AnimatedContent`, yanıt/düzenleme/arama/sabitleme `AnimatedVisibility`, FAB'lar, `ContactsScreen` dönen sıralama butonu, `SettingsScreen` stil/vurgu rengi/taşıma modu renk+ölçek+tik animasyonları)
+
