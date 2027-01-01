@@ -1,14 +1,18 @@
 package com.lucide.ui.theme
 
 import android.os.Build
+import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.InteractionSource
 import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -135,6 +139,8 @@ data class LucideStyleTokens(
     val outgoingBubble: Color,
     val outgoingBubbleBorder: Color,
     val outgoingQuote: Color,
+    val outgoingMeta: Color,
+    val outgoingAccent: Color,
     val incomingBubble: Color,
     val incomingBubbleBorder: Color,
     val cardRadius: Dp,
@@ -197,9 +203,11 @@ internal fun buildLucideStyleTokens(
                 glassRimEnd = accent.copy(alpha = 0.14f),
                 ambientPrimary = accent.copy(alpha = 0.06f),
                 ambientSecondary = Color(0xFF3390EC).copy(alpha = 0.05f),
-                outgoingBubble = lerp(Color(0xFF1C3550), accent, 0.44f),
-                outgoingBubbleBorder = accent.copy(alpha = 0.45f),
-                outgoingQuote = Color.Black.copy(alpha = 0.24f),
+                outgoingBubble = lerp(Color(0xFF1B3F66), accent, 0.52f),
+                outgoingBubbleBorder = accent.copy(alpha = 0.48f),
+                outgoingQuote = Color.Black.copy(alpha = 0.22f),
+                outgoingMeta = Color.White.copy(alpha = 0.76f),
+                outgoingAccent = lerp(accent, Color.White, 0.58f),
                 incomingBubble = Color(0xFF1C2632),
                 incomingBubbleBorder = Color(0xFF283747),
                 cardRadius = 20.dp,
@@ -236,9 +244,11 @@ internal fun buildLucideStyleTokens(
                 glassRimEnd = Color.White.copy(alpha = 0.06f),
                 ambientPrimary = Color.Transparent,
                 ambientSecondary = Color.Transparent,
-                outgoingBubble = lerp(Color(0xFF1D3349), accent, 0.42f),
-                outgoingBubbleBorder = accent.copy(alpha = 0.45f),
-                outgoingQuote = Color.Black.copy(alpha = 0.24f),
+                outgoingBubble = lerp(Color(0xFF1C3B5E), accent, 0.50f),
+                outgoingBubbleBorder = accent.copy(alpha = 0.48f),
+                outgoingQuote = Color.Black.copy(alpha = 0.22f),
+                outgoingMeta = Color.White.copy(alpha = 0.76f),
+                outgoingAccent = lerp(accent, Color.White, 0.56f),
                 incomingBubble = surface,
                 incomingBubbleBorder = Color(0xFF2B3949),
                 cardRadius = 22.dp,
@@ -275,9 +285,11 @@ internal fun buildLucideStyleTokens(
                 glassRimEnd = accent.copy(alpha = 0.18f),
                 ambientPrimary = accent.copy(alpha = 0.14f),
                 ambientSecondary = lerp(accent, Color(0xFF5B6CF9), 0.45f).copy(alpha = 0.10f),
-                outgoingBubble = lerp(bg, accent, 0.42f),
-                outgoingBubbleBorder = accent.copy(alpha = 0.52f),
-                outgoingQuote = Color.Black.copy(alpha = 0.26f),
+                outgoingBubble = lerp(bg, accent, 0.48f),
+                outgoingBubbleBorder = accent.copy(alpha = 0.54f),
+                outgoingQuote = Color.Black.copy(alpha = 0.24f),
+                outgoingMeta = Color.White.copy(alpha = 0.78f),
+                outgoingAccent = lerp(accent, Color.White, 0.60f),
                 incomingBubble = elevated.copy(alpha = 0.92f),
                 incomingBubbleBorder = Color.White.copy(alpha = 0.12f),
                 cardRadius = 24.dp,
@@ -308,9 +320,11 @@ internal fun buildLucideStyleTokens(
             glassRimEnd = LucidePalette.Outline,
             ambientPrimary = Color.Transparent,
             ambientSecondary = Color.Transparent,
-            outgoingBubble = Color(0xFF1F4D78),
-            outgoingBubbleBorder = Color(0xFF2D6599),
-            outgoingQuote = Color(0xFF163858),
+            outgoingBubble = Color(0xFF225B8E),
+            outgoingBubbleBorder = Color(0xFF3378B5),
+            outgoingQuote = Color(0xFF173D61),
+            outgoingMeta = Color.White.copy(alpha = 0.76f),
+            outgoingAccent = Color(0xFF9BD4FF),
             incomingBubble = LucidePalette.Surface,
             incomingBubbleBorder = LucidePalette.Outline,
             cardRadius = 18.dp,
@@ -444,6 +458,56 @@ fun Modifier.lucidePressScale(
     graphicsLayer {
         scaleX = scale
         scaleY = scale
+    }
+}
+
+/**
+ * Herhangi bir InteractionSource (Button, FAB, clickable) icin yayli basma olcegi.
+ */
+fun Modifier.lucideInteractiveScale(
+    interactionSource: InteractionSource,
+    pressedScale: Float = 0.94f,
+): Modifier = composed {
+    val pressed by interactionSource.collectIsPressedAsState()
+    val scale by animateFloatAsState(
+        targetValue = if (pressed) pressedScale else 1f,
+        animationSpec = spring(
+            dampingRatio = 0.58f,
+            stiffness = 620f,
+        ),
+        label = "lucideInteractiveScale",
+    )
+    graphicsLayer {
+        scaleX = scale
+        scaleY = scale
+    }
+}
+
+/**
+ * Tek satirda yayli basma tepkili tiklama (butonlar, secenek satirlari ve aksiyon kartlari).
+ */
+fun Modifier.lucideBouncyClick(
+    enabled: Boolean = true,
+    pressedScale: Float = 0.95f,
+    showIndication: Boolean = true,
+    onClick: () -> Unit,
+): Modifier = composed {
+    val interaction = remember { MutableInteractionSource() }
+    val scaleMod = this.lucideInteractiveScale(interaction, pressedScale)
+    if (showIndication) {
+        scaleMod.clickable(
+            interactionSource = interaction,
+            indication = androidx.compose.foundation.LocalIndication.current,
+            enabled = enabled,
+            onClick = onClick,
+        )
+    } else {
+        scaleMod.clickable(
+            interactionSource = interaction,
+            indication = null,
+            enabled = enabled,
+            onClick = onClick,
+        )
     }
 }
 
@@ -728,17 +792,34 @@ fun LucidePillTabStrip(
                 .width(slotWidth)
                 .fillMaxHeight()
                 .clip(pillShape)
-                .background(tokens.accentContainer),
+                .background(tokens.accentContainer)
+                .border(0.6.dp, tokens.accent.copy(alpha = 0.25f), pillShape),
         )
 
         Row(modifier = Modifier.fillMaxWidth().fillMaxHeight()) {
             items.forEachIndexed { idx, item ->
                 val isSelected = idx == safeIndex
                 val interaction = remember { MutableInteractionSource() }
+                val labelColor by animateColorAsState(
+                    targetValue = if (isSelected) tokens.onAccentContainer else tokens.textSecondary,
+                    animationSpec = tween(durationMillis = 190),
+                    label = "pillTabLabelColor",
+                )
+                val badgeBg by animateColorAsState(
+                    targetValue = if (isSelected) tokens.accent else tokens.surfaceVariant,
+                    animationSpec = tween(durationMillis = 190),
+                    label = "pillTabBadgeBg",
+                )
+                val badgeText by animateColorAsState(
+                    targetValue = if (isSelected) tokens.onAccent else tokens.textSecondary,
+                    animationSpec = tween(durationMillis = 190),
+                    label = "pillTabBadgeText",
+                )
                 Row(
                     modifier = Modifier
                         .weight(1f)
                         .fillMaxHeight()
+                        .lucideInteractiveScale(interaction, pressedScale = 0.93f)
                         .clip(pillShape)
                         .clickable(
                             interactionSource = interaction,
@@ -751,7 +832,7 @@ fun LucidePillTabStrip(
                 ) {
                     Text(
                         text = item.label,
-                        color = if (isSelected) tokens.onAccentContainer else tokens.textSecondary,
+                        color = labelColor,
                         fontSize = 13.sp,
                         fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Medium,
                         maxLines = 1,
@@ -762,15 +843,13 @@ fun LucidePillTabStrip(
                         Box(
                             modifier = Modifier
                                 .clip(RoundedCornerShape(10.dp))
-                                .background(
-                                    if (isSelected) tokens.accent else tokens.surfaceVariant,
-                                )
+                                .background(badgeBg)
                                 .padding(horizontal = 6.dp, vertical = 1.dp),
                             contentAlignment = Alignment.Center,
                         ) {
                             Text(
                                 text = if (item.badgeCount > 99) "99+" else item.badgeCount.toString(),
-                                color = if (isSelected) Color(0xFF0A1926) else tokens.textSecondary,
+                                color = badgeText,
                                 fontSize = 11.sp,
                                 fontWeight = FontWeight.Bold,
                             )
@@ -800,7 +879,7 @@ fun LucideSegmentedPillBar(
 
 /**
  * Nagram X referansindaki 4 sekmeli yuzen cam alt gezinme cubugu:
- * Sohbetler (okunmamis rozetli) | Kişiler | Ayarlar | Profil (mini avatar).
+ * Kayan cam aktif kapsul gostergesi, yayli ikon/etiket gecisleri ve okunmamis rozeti.
  */
 @Composable
 fun LucideFloatingBottomBar(
@@ -814,6 +893,15 @@ fun LucideFloatingBottomBar(
     val tokens = LocalLucideTokens.current
     val barShape = RoundedCornerShape(34.dp)
     val pillShape = RoundedCornerShape(28.dp)
+    val tabs = remember {
+        listOf(
+            Triple(MainTab.CHATS, "Sohbetler", LucideIcons.MessageCircle),
+            Triple(MainTab.CONTACTS, "Kişiler", LucideIcons.UserCircle),
+            Triple(MainTab.SETTINGS, "Ayarlar", LucideIcons.Settings),
+            Triple(MainTab.PROFILE, "Profil", LucideIcons.User),
+        )
+    }
+    val selectedIndex = tabs.indexOfFirst { it.first == selectedTab }.coerceAtLeast(0)
 
     Box(
         modifier = modifier
@@ -822,7 +910,7 @@ fun LucideFloatingBottomBar(
             .padding(horizontal = 18.dp, vertical = 10.dp),
         contentAlignment = Alignment.Center,
     ) {
-        Row(
+        BoxWithConstraints(
             modifier = Modifier
                 .fillMaxWidth()
                 .height(64.dp)
@@ -847,77 +935,148 @@ fun LucideFloatingBottomBar(
                     shape = barShape,
                 )
                 .padding(horizontal = 6.dp, vertical = 5.dp),
-            verticalAlignment = Alignment.CenterVertically,
         ) {
-            val tabs = listOf(
-                Triple(MainTab.CHATS, "Sohbetler", LucideIcons.MessageCircle),
-                Triple(MainTab.CONTACTS, "Kişiler", LucideIcons.UserCircle),
-                Triple(MainTab.SETTINGS, "Ayarlar", LucideIcons.Settings),
-                Triple(MainTab.PROFILE, "Profil", LucideIcons.User),
+            val slotWidth = maxWidth / tabs.size
+            val indicatorOffset by animateDpAsState(
+                targetValue = slotWidth * selectedIndex,
+                animationSpec = spring(
+                    dampingRatio = 0.74f,
+                    stiffness = 420f,
+                ),
+                label = "bottomBarPillOffset",
             )
-            tabs.forEach { (tab, label, icon) ->
-                val selected = tab == selectedTab
-                val interaction = remember { MutableInteractionSource() }
-                Column(
-                    modifier = Modifier
-                        .weight(1f)
-                        .fillMaxHeight()
-                        .clip(pillShape)
-                        .background(
-                            if (selected) tokens.accentContainer.copy(alpha = 0.92f) else Color.Transparent,
-                        )
-                        .clickable(
-                            interactionSource = interaction,
-                            indication = null,
-                            onClick = { onSelectTab(tab) },
+
+            // Sekmeler arasinda suzulerek kayan cam aktif kapsul.
+            Box(
+                modifier = Modifier
+                    .offset(x = indicatorOffset)
+                    .width(slotWidth)
+                    .fillMaxHeight()
+                    .clip(pillShape)
+                    .background(
+                        brush = Brush.verticalGradient(
+                            listOf(
+                                tokens.accentContainer.copy(alpha = 0.96f),
+                                tokens.accentContainer.copy(alpha = 0.78f),
+                            ),
                         ),
-                    horizontalAlignment = Alignment.CenterHorizontally,
-                    verticalArrangement = Arrangement.Center,
-                ) {
-                    Box(contentAlignment = Alignment.Center) {
-                        if (tab == MainTab.PROFILE) {
-                            LucideAvatar(
-                                name = profileName.ifBlank { "S" },
-                                seed = profileSeed,
-                                size = 24.dp,
-                                preferCoral = true,
-                            )
-                        } else {
-                            Icon(
-                                imageVector = icon,
-                                contentDescription = label,
-                                tint = if (selected) tokens.accent else tokens.textPrimary.copy(alpha = 0.88f),
-                                modifier = Modifier.size(22.dp),
-                            )
-                        }
-                        if (tab == MainTab.CHATS && totalUnread > 0) {
-                            Box(
-                                modifier = Modifier
-                                    .align(Alignment.TopEnd)
-                                    .offset(x = 10.dp, y = (-5).dp)
-                                    .widthIn(min = 18.dp)
-                                    .clip(RoundedCornerShape(10.dp))
-                                    .background(tokens.accent)
-                                    .padding(horizontal = 5.dp, vertical = 1.dp),
-                                contentAlignment = Alignment.Center,
-                            ) {
-                                Text(
-                                    text = if (totalUnread > 99) "99+" else totalUnread.toString(),
-                                    color = Color.White,
-                                    fontSize = 10.sp,
-                                    fontWeight = FontWeight.Bold,
+                    )
+                    .border(
+                        width = 0.6.dp,
+                        color = tokens.accent.copy(alpha = 0.28f),
+                        shape = pillShape,
+                    ),
+            )
+
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .fillMaxHeight(),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                tabs.forEach { (tab, label, icon) ->
+                    val selected = tab == selectedTab
+                    val interaction = remember { MutableInteractionSource() }
+                    val iconScale by animateFloatAsState(
+                        targetValue = if (selected) 1.10f else 1.0f,
+                        animationSpec = spring(
+                            dampingRatio = 0.56f,
+                            stiffness = 460f,
+                        ),
+                        label = "bottomTabIconScale",
+                    )
+                    val iconLift by animateDpAsState(
+                        targetValue = if (selected) (-1.5).dp else 0.dp,
+                        animationSpec = spring(
+                            dampingRatio = 0.65f,
+                            stiffness = 480f,
+                        ),
+                        label = "bottomTabIconLift",
+                    )
+                    val tintColor by animateColorAsState(
+                        targetValue = if (selected) tokens.accent else tokens.textPrimary.copy(alpha = 0.86f),
+                        animationSpec = tween(durationMillis = 200),
+                        label = "bottomTabTint",
+                    )
+                    val profileRingColor by animateColorAsState(
+                        targetValue = if (selected) tokens.accent else Color.Transparent,
+                        animationSpec = tween(durationMillis = 200),
+                        label = "bottomTabProfileRing",
+                    )
+                    Column(
+                        modifier = Modifier
+                            .weight(1f)
+                            .fillMaxHeight()
+                            .lucideInteractiveScale(interaction, pressedScale = 0.91f)
+                            .clip(pillShape)
+                            .clickable(
+                                interactionSource = interaction,
+                                indication = null,
+                                onClick = { onSelectTab(tab) },
+                            ),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.Center,
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .offset(y = iconLift)
+                                .graphicsLayer {
+                                    scaleX = iconScale
+                                    scaleY = iconScale
+                                },
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            if (tab == MainTab.PROFILE) {
+                                Box(
+                                    modifier = Modifier
+                                        .clip(CircleShape)
+                                        .border(1.4.dp, profileRingColor, CircleShape)
+                                        .padding(1.5.dp),
+                                ) {
+                                    LucideAvatar(
+                                        name = profileName.ifBlank { "S" },
+                                        seed = profileSeed,
+                                        size = 24.dp,
+                                        preferCoral = true,
+                                    )
+                                }
+                            } else {
+                                Icon(
+                                    imageVector = icon,
+                                    contentDescription = label,
+                                    tint = tintColor,
+                                    modifier = Modifier.size(22.dp),
                                 )
                             }
+                            if (tab == MainTab.CHATS && totalUnread > 0) {
+                                Box(
+                                    modifier = Modifier
+                                        .align(Alignment.TopEnd)
+                                        .offset(x = 10.dp, y = (-5).dp)
+                                        .widthIn(min = 18.dp)
+                                        .clip(RoundedCornerShape(10.dp))
+                                        .background(tokens.accent)
+                                        .padding(horizontal = 5.dp, vertical = 1.dp),
+                                    contentAlignment = Alignment.Center,
+                                ) {
+                                    Text(
+                                        text = if (totalUnread > 99) "99+" else totalUnread.toString(),
+                                        color = Color.White,
+                                        fontSize = 10.sp,
+                                        fontWeight = FontWeight.Bold,
+                                    )
+                                }
+                            }
                         }
+                        Spacer(Modifier.height(2.dp))
+                        Text(
+                            text = label,
+                            color = tintColor,
+                            fontSize = 11.sp,
+                            fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
+                            maxLines = 1,
+                        )
                     }
-                    Spacer(Modifier.height(2.dp))
-                    Text(
-                        text = label,
-                        color = if (selected) tokens.accent else tokens.textPrimary.copy(alpha = 0.85f),
-                        fontSize = 11.sp,
-                        fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
-                        maxLines = 1,
-                    )
                 }
             }
         }
