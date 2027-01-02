@@ -69,6 +69,8 @@ pub(super) enum Payload {
     SenderKeyRequest { key_id: Option<u32> },
     /// Oturum senkronu bozulduğunda (örn. eş yeniden kurulduğunda) yeni PQ-Hibrit el sıkışma ister.
     SessionReset,
+    /// Faz 13: RFC 9420 MLS PrivateMessage (ApplicationMessage / Commit / Proposal) (`/lucide/gossip/1`).
+    MlsMessage(Vec<u8>),
 }
 
 impl LucideTransport {

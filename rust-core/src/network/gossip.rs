@@ -1,4 +1,5 @@
-//! Faz 5.1 + 5.2c: `/lucide/gossip/1` grup/kanal topic yayını, Sender Keys E2EE dağıtımı ve alıcı döngüsü.
+//! Faz 5.1 + 5.2c + 13: `/lucide/gossip/1` grup/kanal topic yayını, RFC 9420 OpenMLS
+//! grup E2EE (`KeyPackage`/`Welcome`/`Commit`/`PrivateMessage`), geriye dönük Sender Keys ve alıcı döngüsü.
 
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::atomic::Ordering;
@@ -15,6 +16,7 @@ use crate::e2ee::{
 };
 use crate::ffi::CoreError;
 use crate::identity::{hex_decode, hex_encode};
+use crate::mls::{MlsIncomingOutcome, MlsProcessError};
 
 use super::codec::{
     decode_payload, pad_payload, parse_endpoint_id, percent_encode, sanitize_display_name,
@@ -22,8 +24,10 @@ use super::codec::{
 };
 use super::{ChatEvent, LucideTransport, TopicInvite, DM_ALPN};
 
-/// Faz 5.2c: Anahtarı henüz gelmeden ulaşan şifreli grup mesajlarının azami tampon boyutu.
+/// Faz 5.2c / 13: Anahtarı veya MLS Welcome/Commit'i henüz gelmeden ulaşan şifreli grup mesajlarının azami tampon boyutu.
 const MAX_PENDING_GROUP_MSGS: usize = 32;
+/// Yinelenen `NeighborUp` olaylarında aynı anda birden fazla `MlsKeyPackage` gönderilmesini önleyen bekleme süresi (ms).
+const MLS_JOIN_THROTTLE_MS: u64 = 1_500;
 
 /// Katılınan bir Grup/Kanal topic'inin canlı durumu.
 pub(super) struct TopicState {
@@ -31,16 +35,20 @@ pub(super) struct TopicState {
     topic_id: [u8; 32],
     /// Kanal mı grup mu?
     pub(super) is_channel: bool,
-    /// Kanalın tek meşru yayıncısı (grupta bilgi amaçlı).
-    owner_id: PublicKey,
+    /// Kanalın tek meşru yayıncısı; grupta MLS katılım (`Add`) yöneticisi.
+    pub(super) owner_id: PublicKey,
     /// Yayın gönderici yarısı (alıcı yarısı kendi görevinde).
     sender: GossipSender,
-    /// Grup üyelerinin bilinen kimlikleri (Sender Key dağıtımı için).
+    /// Grup üyelerinin bilinen kimlikleri.
     pub(super) peers: Mutex<HashSet<PublicKey>>,
-    /// Mevcut gönderici `key_id`'mizi başarıyla ilettiğimiz eşler.
+    /// Mevcut gönderici `key_id`'mizi başarıyla ilettiğimiz eşler (geriye dönük Sender Keys).
     distributed_to: Mutex<HashMap<PublicKey, u32>>,
-    /// Gönderici anahtarı henüz ulaşmadan gelen şifreli grup mesajları.
+    /// Gönderici anahtarı henüz ulaşmadan gelen eski Sender Keys şifreli grup mesajları.
     pending_encrypted: Mutex<VecDeque<(EnvelopeV1, GroupEncryptedMessage)>>,
+    /// MLS `Welcome` veya önceki epoch `Commit`'i ulaşmadan erken gelen MLS mesajları.
+    pending_mls: Mutex<VecDeque<(EnvelopeV1, Vec<u8>)>>,
+    /// Son `MlsKeyPackage` gönderim zamanı (ms).
+    last_mls_join_ms: Mutex<u64>,
 }
 
 impl LucideTransport {
@@ -129,7 +137,10 @@ impl LucideTransport {
                     initial_peers.insert(*peer);
                 }
             }
-            let _ = self.e2ee.get_or_create_sender_key(topic_id);
+            // Faz 13: Grup yöneticisi (owner) RFC 9420 MLS grubunu Epoch 0 ile hemen oluşturur.
+            if owner_id == self.endpoint.id() {
+                self.mls.create_group(topic_id)?;
+            }
         }
         let (sender, receiver) = topic.split();
         let state = Arc::new(TopicState {
@@ -140,6 +151,8 @@ impl LucideTransport {
             peers: Mutex::new(initial_peers),
             distributed_to: Mutex::new(HashMap::new()),
             pending_encrypted: Mutex::new(VecDeque::new()),
+            pending_mls: Mutex::new(VecDeque::new()),
+            last_mls_join_ms: Mutex::new(0),
         });
         self.topics
             .lock()
@@ -149,12 +162,11 @@ impl LucideTransport {
         let recv_state = state.clone();
         self.spawn(async move { me.topic_recv_task(recv_state, receiver).await });
 
-        if !is_channel {
+        if !is_channel && owner_id != self.endpoint.id() && !self.mls.has_group(topic_id) {
             let me_init = self.clone();
             let init_state = state.clone();
             self.spawn(async move {
-                me_init.ensure_group_keys_distributed(&init_state).await;
-                let _ = me_init.broadcast_sender_key_request(&init_state, None).await;
+                let _ = me_init.request_mls_join(&init_state, false).await;
             });
         }
         Ok(())
@@ -269,7 +281,149 @@ impl LucideTransport {
             .map_err(|error| CoreError::Network(format!("sender key request broadcast failed: {error}")))
     }
 
-    /// Faz 5.2c: Grup için Gönderici Anahtarını yeniler (`key_id` rotation) ve bilinen eşlere hemen dağıtır.
+    /// Faz 13: Grup yöneticisine 1-1 PQ-Hibrit DM üzerinden taze MLS `KeyPackage` göndererek katılım ister.
+    pub(super) async fn request_mls_join(
+        self: &Arc<Self>,
+        state: &TopicState,
+        force: bool,
+    ) -> Result<(), CoreError> {
+        if state.is_channel
+            || state.owner_id == self.endpoint.id()
+            || self.mls.has_group(state.topic_id)
+            || self.closed.load(Ordering::Acquire)
+        {
+            return Ok(());
+        }
+        let now = unix_ms();
+        {
+            let mut last = state
+                .last_mls_join_ms
+                .lock()
+                .expect("last_mls_join_ms lock poisoned");
+            if !force && now.saturating_sub(*last) < MLS_JOIN_THROTTLE_MS {
+                return Ok(());
+            }
+            *last = now;
+        }
+        let key_package = self.mls.generate_key_package()?;
+        let conn = tokio::time::timeout(
+            Duration::from_secs(6),
+            self.endpoint.connect(state.owner_id, DM_ALPN),
+        )
+        .await
+        .map_err(|_| CoreError::Network("mls key package connect timed out".to_string()))?
+        .map_err(|error| CoreError::Network(format!("mls key package connect failed: {error}")))?;
+        self.ensure_conn_task(&conn, state.owner_id);
+
+        let inner = InnerDmPayload::MlsKeyPackage {
+            topic_id: state.topic_id,
+            key_package,
+        };
+        let msg_id: [u8; 16] = uuid::Uuid::now_v7().into_bytes();
+        self.send_encrypted_dm_with_ack(
+            &conn,
+            state.owner_id,
+            msg_id,
+            0,
+            &inner,
+            Some(Duration::from_secs(6)),
+        )
+        .await
+    }
+
+    /// Faz 13: Yeni eklenen üyeye 1-1 PQ-Hibrit DM üzerinden MLS `Welcome` + ratchet tree iletir.
+    pub(super) async fn send_mls_welcome_to_peer(
+        self: &Arc<Self>,
+        topic_id: [u8; 32],
+        peer: PublicKey,
+        welcome: Vec<u8>,
+    ) -> Result<(), CoreError> {
+        if peer == self.endpoint.id() || self.closed.load(Ordering::Acquire) {
+            return Ok(());
+        }
+        let conn = tokio::time::timeout(
+            Duration::from_secs(6),
+            self.endpoint.connect(peer, DM_ALPN),
+        )
+        .await
+        .map_err(|_| CoreError::Network("mls welcome connect timed out".to_string()))?
+        .map_err(|error| CoreError::Network(format!("mls welcome connect failed: {error}")))?;
+        self.ensure_conn_task(&conn, peer);
+
+        let inner = InnerDmPayload::MlsWelcome { topic_id, welcome };
+        let msg_id: [u8; 16] = uuid::Uuid::now_v7().into_bytes();
+        self.send_encrypted_dm_with_ack(
+            &conn,
+            peer,
+            msg_id,
+            0,
+            &inner,
+            Some(Duration::from_secs(6)),
+        )
+        .await
+    }
+
+    /// Faz 13: MLS `Commit` veya `PrivateMessage` baytlarını imzalı `EnvelopeV1` içinde gossip'a yayınlar.
+    pub(super) async fn broadcast_mls_bytes(
+        &self,
+        state: &TopicState,
+        mls_bytes: Vec<u8>,
+    ) -> Result<(), CoreError> {
+        let msg_id: [u8; 16] = uuid::Uuid::now_v7().into_bytes();
+        self.broadcast_mls_frame(state, mls_bytes, msg_id, 0)
+            .await
+            .map(|_| ())
+    }
+
+    async fn broadcast_mls_frame(
+        &self,
+        state: &TopicState,
+        mls_bytes: Vec<u8>,
+        msg_id: [u8; 16],
+        ttl_sec: u32,
+    ) -> Result<String, CoreError> {
+        let payload_bytes = postcard::to_allocvec(&Payload::MlsMessage(mls_bytes))
+            .map_err(|error| CoreError::Network(format!("mls payload encode failed: {error}")))?;
+        let envelope = EnvelopeV1 {
+            version: WIRE_VERSION,
+            msg_id,
+            sender_id: *self.endpoint.id().as_bytes(),
+            recipient_id: state.topic_id,
+            timestamp_ms: unix_ms(),
+            ttl_sec,
+            padded_payload: pad_payload(&payload_bytes)?,
+        };
+        let frame = self.seal_frame(&envelope)?;
+        state
+            .sender
+            .broadcast(Bytes::from(frame))
+            .await
+            .map_err(|error| CoreError::Network(format!("mls topic broadcast failed: {error}")))?;
+        Ok(hex_encode(&msg_id))
+    }
+
+    /// Faz 13: Yeni üye henüz `Welcome` bekliyorsa kısa süre (en fazla 3 sn) bekleyerek MLS grubuna girmesini sağlar.
+    async fn ensure_mls_joined(self: &Arc<Self>, state: &TopicState) -> Result<(), CoreError> {
+        if self.mls.has_group(state.topic_id) {
+            return Ok(());
+        }
+        if state.owner_id == self.endpoint.id() {
+            return self.mls.create_group(state.topic_id);
+        }
+        let _ = self.request_mls_join(state, false).await;
+        for _ in 0..40 {
+            if self.mls.has_group(state.topic_id) {
+                return Ok(());
+            }
+            tokio::time::sleep(Duration::from_millis(75)).await;
+        }
+        Err(CoreError::Network(
+            "waiting for MLS Welcome from group owner".to_string(),
+        ))
+    }
+
+    /// Faz 5.2c + 13: Grup anahtarını yeniler — MLS gruplarında TreeKEM `self_update` (PCS)
+    /// Commit'i yayınlayıp yeni MLS epoch'unu döndürür; eski gruplarda Sender Keys yedeğini kullanır.
     pub(crate) async fn rotate_group_key(
         self: &Arc<Self>,
         topic_id_hex: &str,
@@ -285,8 +439,13 @@ impl LucideTransport {
             .ok_or_else(|| CoreError::Network("topic not joined".to_string()))?;
         if state.is_channel {
             return Err(CoreError::Network(
-                "channels do not use Sender Keys".to_string(),
+                "channels do not use group E2EE".to_string(),
             ));
+        }
+        if self.mls.has_group(topic_id) {
+            let (new_epoch, commit_bytes) = self.mls.self_update_group(topic_id)?;
+            self.broadcast_mls_bytes(&state, commit_bytes).await?;
+            return Ok(new_epoch);
         }
         let snapshot = self.e2ee.rotate_sender_key(topic_id)?;
         state
@@ -298,15 +457,18 @@ impl LucideTransport {
         Ok(snapshot.key_id)
     }
 
-    /// Faz 5.2c: Belirli bir grup için yerel Sender Key dönemi ve eş anahtar sayısını döndürür.
+    /// Faz 5.2c + 13: Belirli bir grup için aktif MLS Epoch (veya Sender Key) ve doğrulanmış eş sayısını döndürür.
     pub(crate) fn group_e2ee_info(&self, topic_id_hex: &str) -> Result<GroupE2eeInfo, CoreError> {
         let topic_id = hex_decode::<32>(topic_id_hex.trim())
             .ok_or_else(|| CoreError::Network("invalid topic id".to_string()))?;
+        if let Some(info) = self.mls.group_info(topic_id) {
+            return Ok(info);
+        }
         Ok(self.e2ee.group_e2ee_info(topic_id))
     }
 
-    /// Faz 5.1 + 5.2c: Topic'e metin yayını gönderir.
-    /// Gruplarda Sender Keys + ChaCha20-Poly1305 ile uçtan uca şifrelenir;
+    /// Faz 5.1 + 5.2c + 13: Topic'e metin yayını gönderir.
+    /// Gruplarda RFC 9420 MLS (`PrivateMessage`) ile uçtan uca şifrelenir;
     /// kanallarda yalnızca owner Ed25519 imzalı yayın yapabilir.
     pub(crate) async fn send_topic_text(
         self: &Arc<Self>,
@@ -341,8 +503,8 @@ impl LucideTransport {
             .lock()
             .expect("display_name lock poisoned")
             .clone();
-        let payload = if state.is_channel {
-            match sender_name {
+        if state.is_channel {
+            let payload = match sender_name {
                 Some(name) => Payload::TextWithProfile {
                     body: text,
                     reply_to,
@@ -352,40 +514,40 @@ impl LucideTransport {
                     body: text,
                     reply_to,
                 },
-            }
-        } else {
-            // Önce mevcut Sender Key'i bilinen grup üyelerine 1-1 PQ-Hibrit DM ile dağıt,
-            // ardından mesajı şifreleyip zinciri ilerlet.
-            self.ensure_group_keys_distributed(&state).await;
-            let inner = InnerGroupPayload::Text {
-                body: text,
-                reply_to,
-                sender_name,
             };
-            let encrypted = self.e2ee.encrypt_group(topic_id, &inner)?;
-            Payload::GroupEncrypted(encrypted)
+            let payload_bytes = postcard::to_allocvec(&payload)
+                .map_err(|error| CoreError::Network(format!("payload encode failed: {error}")))?;
+            let envelope = EnvelopeV1 {
+                version: WIRE_VERSION,
+                msg_id,
+                sender_id: *self.endpoint.id().as_bytes(),
+                recipient_id: topic_id,
+                timestamp_ms: unix_ms(),
+                ttl_sec,
+                padded_payload: pad_payload(&payload_bytes)?,
+            };
+            let frame = self.seal_frame(&envelope)?;
+            state
+                .sender
+                .broadcast(Bytes::from(frame))
+                .await
+                .map_err(|error| CoreError::Network(format!("topic broadcast failed: {error}")))?;
+            return Ok(hex_encode(&msg_id));
+        }
+
+        // Faz 13: RFC 9420 MLS grup mesajı şifreleme ve yayını.
+        self.ensure_mls_joined(&state).await?;
+        let inner = InnerGroupPayload::Text {
+            body: text,
+            reply_to,
+            sender_name,
         };
-        let payload_bytes = postcard::to_allocvec(&payload)
-            .map_err(|error| CoreError::Network(format!("payload encode failed: {error}")))?;
-        let envelope = EnvelopeV1 {
-            version: WIRE_VERSION,
-            msg_id,
-            sender_id: *self.endpoint.id().as_bytes(),
-            recipient_id: topic_id,
-            timestamp_ms: unix_ms(),
-            ttl_sec,
-            padded_payload: pad_payload(&payload_bytes)?,
-        };
-        let frame = self.seal_frame(&envelope)?;
-        state
-            .sender
-            .broadcast(Bytes::from(frame))
+        let mls_bytes = self.mls.encrypt_application_message(topic_id, &inner)?;
+        self.broadcast_mls_frame(&state, mls_bytes, msg_id, ttl_sec)
             .await
-            .map_err(|error| CoreError::Network(format!("topic broadcast failed: {error}")))?;
-        Ok(hex_encode(&msg_id))
     }
 
-    /// Faz 7.1: Grup E2EE (Sender Keys) üzerinden şifreli kontrol çerçevesi yayınlar.
+    /// Faz 7.1 + 13: Grup E2EE (RFC 9420 MLS) üzerinden şifreli kontrol çerçevesi yayınlar.
     pub(super) async fn send_group_control_payload(
         self: &Arc<Self>,
         topic_id_hex: &str,
@@ -409,25 +571,9 @@ impl LucideTransport {
                     .to_string(),
             ));
         }
-        self.ensure_group_keys_distributed(&state).await;
-        let encrypted = self.e2ee.encrypt_group(topic_id, &inner)?;
-        let payload_bytes = postcard::to_allocvec(&Payload::GroupEncrypted(encrypted))
-            .map_err(|error| CoreError::Network(format!("payload encode failed: {error}")))?;
-        let envelope = EnvelopeV1 {
-            version: WIRE_VERSION,
-            msg_id: uuid::Uuid::now_v7().into_bytes(),
-            sender_id: *self.endpoint.id().as_bytes(),
-            recipient_id: topic_id,
-            timestamp_ms: unix_ms(),
-            ttl_sec: 0,
-            padded_payload: pad_payload(&payload_bytes)?,
-        };
-        let frame = self.seal_frame(&envelope)?;
-        state
-            .sender
-            .broadcast(Bytes::from(frame))
-            .await
-            .map_err(|error| CoreError::Network(format!("topic broadcast failed: {error}")))
+        self.ensure_mls_joined(&state).await?;
+        let mls_bytes = self.mls.encrypt_application_message(topic_id, &inner)?;
+        self.broadcast_mls_bytes(&state, mls_bytes).await
     }
 
     /// Çözülmüş grup yükünü (metin/tepki/düzenleme/silme) ilgili `ChatEvent` olarak yayar.
@@ -491,7 +637,59 @@ impl LucideTransport {
         }
     }
 
-    /// Gelen Sender Key sonrası tamponda bekleyen şifreli grup mesajlarını çözüp UI'a iletir.
+    /// Faz 13: `Welcome` veya bir `Commit` işlendikten sonra tamponda bekleyen MLS mesajlarını çözer.
+    pub(super) fn drain_pending_mls_messages(&self, state: &TopicState) {
+        for _ in 0..4 {
+            let buffered: Vec<(EnvelopeV1, Vec<u8>)> = {
+                let mut guard = state
+                    .pending_mls
+                    .lock()
+                    .expect("pending_mls lock poisoned");
+                guard.drain(..).collect()
+            };
+            if buffered.is_empty() {
+                break;
+            }
+            let mut remaining = VecDeque::new();
+            let mut progressed = false;
+            for (envelope, bytes) in buffered {
+                match self
+                    .mls
+                    .process_incoming(state.topic_id, envelope.sender_id, &bytes)
+                {
+                    Ok(MlsIncomingOutcome::Application(payload)) => {
+                        self.emit_group_payload(state, &envelope, payload);
+                        progressed = true;
+                    }
+                    Ok(MlsIncomingOutcome::EpochAdvanced { .. }) => {
+                        progressed = true;
+                    }
+                    Ok(MlsIncomingOutcome::ProposalStored) => {}
+                    Err(MlsProcessError::NotInGroup | MlsProcessError::WrongEpoch) => {
+                        remaining.push_back((envelope, bytes));
+                    }
+                    Err(MlsProcessError::Failed(_)) => {}
+                }
+            }
+            {
+                let mut guard = state
+                    .pending_mls
+                    .lock()
+                    .expect("pending_mls lock poisoned");
+                while let Some(item) = remaining.pop_front() {
+                    if guard.len() >= MAX_PENDING_GROUP_MSGS {
+                        guard.pop_front();
+                    }
+                    guard.push_back(item);
+                }
+            }
+            if !progressed {
+                break;
+            }
+        }
+    }
+
+    /// Gelen Sender Key sonrası tamponda bekleyen eski şifreli grup mesajlarını çözüp UI'a iletir.
     pub(super) fn drain_pending_group_messages(&self, state: &TopicState, sender_id: [u8; 32]) {
         let mut remaining = VecDeque::new();
         let buffered: Vec<(EnvelopeV1, GroupEncryptedMessage)> = {
@@ -529,8 +727,8 @@ impl LucideTransport {
     }
 
     /// Topic yayın akışını okur; doğrulanmış zarfları `TopicMessageReceived`
-    /// olayına çevirir. Gruplarda Sender Keys E2EE zorunludur; kanallarda
-    /// yalnızca owner imzalı zarflar kabul edilir.
+    /// olayına çevirir. Gruplarda RFC 9420 MLS (veya geriye dönük Sender Keys)
+    /// zorunludur; kanallarda yalnızca owner imzalı zarflar kabul edilir.
     async fn topic_recv_task(
         self: Arc<Self>,
         state: Arc<TopicState>,
@@ -548,12 +746,15 @@ impl LucideTransport {
                             .lock()
                             .expect("peers lock poisoned")
                             .insert(peer);
-                        let me = self.clone();
-                        let st = state.clone();
-                        self.spawn(async move {
-                            let _ = me.distribute_sender_key_to_peer(&st, peer, false).await;
-                            let _ = me.broadcast_sender_key_request(&st, None).await;
-                        });
+                        if !self.mls.has_group(state.topic_id)
+                            && state.owner_id != self.endpoint.id()
+                        {
+                            let me = self.clone();
+                            let st = state.clone();
+                            self.spawn(async move {
+                                let _ = me.request_mls_join(&st, false).await;
+                            });
+                        }
                     }
                 }
                 Ok(GossipEvent::Received(message)) => {
@@ -573,6 +774,52 @@ impl LucideTransport {
                         }
                     }
                     match decode_payload(&envelope) {
+                        Ok(Payload::MlsMessage(mls_bytes)) if !state.is_channel => {
+                            if envelope.sender_id == *self.endpoint.id().as_bytes() {
+                                continue;
+                            }
+                            match self.mls.process_incoming(
+                                state.topic_id,
+                                envelope.sender_id,
+                                &mls_bytes,
+                            ) {
+                                Ok(MlsIncomingOutcome::Application(payload)) => {
+                                    self.emit_group_payload(&state, &envelope, payload);
+                                }
+                                Ok(MlsIncomingOutcome::EpochAdvanced { .. }) => {
+                                    self.drain_pending_mls_messages(&state);
+                                }
+                                Ok(MlsIncomingOutcome::ProposalStored) => {}
+                                Err(MlsProcessError::NotInGroup) => {
+                                    {
+                                        let mut pending = state
+                                            .pending_mls
+                                            .lock()
+                                            .expect("pending_mls lock poisoned");
+                                        if pending.len() >= MAX_PENDING_GROUP_MSGS {
+                                            pending.pop_front();
+                                        }
+                                        pending.push_back((envelope, mls_bytes));
+                                    }
+                                    let me = self.clone();
+                                    let st = state.clone();
+                                    self.spawn(async move {
+                                        let _ = me.request_mls_join(&st, false).await;
+                                    });
+                                }
+                                Err(MlsProcessError::WrongEpoch) => {
+                                    let mut pending = state
+                                        .pending_mls
+                                        .lock()
+                                        .expect("pending_mls lock poisoned");
+                                    if pending.len() >= MAX_PENDING_GROUP_MSGS {
+                                        pending.pop_front();
+                                    }
+                                    pending.push_back((envelope, mls_bytes));
+                                }
+                                Err(MlsProcessError::Failed(_)) => {}
+                            }
+                        }
                         Ok(Payload::GroupEncrypted(enc)) if !state.is_channel => {
                             match self.e2ee.decrypt_group(state.topic_id, envelope.sender_id, &enc)
                             {

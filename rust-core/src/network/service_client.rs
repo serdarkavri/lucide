@@ -376,6 +376,21 @@ impl LucideTransport {
                                 }
                             }
                         }
+                        Ok(InnerDmPayload::MlsWelcome { topic_id, welcome })
+                            if self.mls.join_from_welcome(topic_id, &welcome).is_ok() =>
+                        {
+                            let topic_state = self
+                                .topics
+                                .lock()
+                                .expect("topics lock poisoned")
+                                .get(&topic_id)
+                                .cloned();
+                            if let Some(st) = topic_state {
+                                if !st.is_channel {
+                                    self.drain_pending_mls_messages(&st);
+                                }
+                            }
+                        }
                         _ => {}
                     }
                 }
