@@ -151,3 +151,9 @@
 - [x] Sekme & ekran geçişleri: `LucideFloatingBottomBar` kayan cam aktif kapsül + yaylı ikon ölçek/yükselme, `MainActivity` 4 sekme ve sohbet aç/kapa `AnimatedContent`, `ChatListScreen` klasör geçişi, `ProfileScreen` sekme geçişi ve `SettingsScreen` alt sayfa kayma geçişi
 - [x] Buton & seçenek animasyonları: `lucideInteractiveScale` / `lucideBouncyClick` yaylı basma (`ChatScreen` Gönder↔Mikrofon `AnimatedContent`, yanıt/düzenleme/arama/sabitleme `AnimatedVisibility`, FAB'lar, `ContactsScreen` dönen sıralama butonu, `SettingsScreen` stil/vurgu rengi/taşıma modu renk+ölçek+tik animasyonları)
 
+## Faz 13 — RFC 9420 OpenMLS Grup E2EE Yükseltmesi (TAMAMLANDI)
+- [x] Saf-Rust `openmls 0.10.0` + `openmls_rust_crypto 0.7.0` + `openmls_basic_credential 0.7.0` bağımlılıkları (`MLS_128_DHKEMX25519_CHACHA20POLY1305_SHA256_Ed25519`, sıfır C/OpenSSL bağımlılığı)
+- [x] `rust-core/src/mls.rs` (`MlsManager`): Lucide Ed25519 `Account ID` ile deterministik `BasicCredential` + `SignatureKeyPair` eşlemesi, TreeKEM `self_update` (PCS) + üye ekleme/çıkarma, sahte `KeyPackage`/gönderici çapraz doğrulaması ve `mls_state_<scope>.enc` atomik ChaCha20-Poly1305 kalıcılığı
+- [x] P2P taşıma entegrasyonu: 1-1 PQ-Hibrit DM + çevrimdışı posta kutusu üzerinden `MlsKeyPackage` / `MlsWelcome` akışı, `/lucide/gossip/1` üzerinde `Payload::MlsMessage`, `pending_mls` tamponlama ve `docs/PROTOCOL.md` v0.9 + Android `GroupE2eeDialog` MLS Epoch arayüzü
+
+
