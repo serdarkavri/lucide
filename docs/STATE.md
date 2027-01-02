@@ -4,7 +4,7 @@
 
 ## Aktif Faz
 - **Faz 1–13 — TAMAMLANDI** (İskelet/FFI, Kimlik/Depolama, PQ-Hibrit E2EE, Gossip/Blobs, Servis Düğümü Mesh, Etkileşim/Presence/Bildirim, PIN/Yedekleme, Güvenlik Sertleştirme, `network.rs` Modülerleştirme, Nagram X UI + Diskte Şifreli Medya + Kotlin Testleri, Gizli Klavye + FFI Temizliği, Nagram X Balonlar & Mikro-Animasyonlar, **RFC 9420 OpenMLS Grup E2EE**)
-- **Sıradaki:** Faz 13 CI koşusunu ve yeni release APK'sını doğrula
+- **Sıradaki:** Kritik kriptografi fazı bitti; sonraki UI/ürün işleri için **`DeepSeek V4.1 Flash | Effort: Max`** ayarına dön
 
 ## Aktif Dosyalar
 - `rust-core/src/mls.rs` — Saf-Rust RFC 9420 OpenMLS motoru (`MlsManager`, `MLS_128_DHKEMX25519_CHACHA20POLY1305_SHA256_Ed25519`, `mls_state_<scope>.enc` atomik şifreli kalıcılık)
@@ -15,13 +15,13 @@
 
 ## Çalışan Bileşenler
 - Rust: `cargo clippy --locked --all-targets -- -D warnings` → **0 hata, 0 uyarı**
-- Rust: `cargo test --locked -- --test-threads=4` → **55 passed; 0 failed** (3 yeni OpenMLS + canlı P2P MLS TreeKEM epoch testi dahil)
-- Android: CI `:app:testDebugUnitTest` + `cargo-ndk arm64-v8a` + imzalı APK bekleniyor
-- GitHub: `serdarkavri/lucide` (`origin/main`)
+- Rust: `cargo test --locked -- --test-threads=4` → **55 passed; 0 failed** (3 OpenMLS + canlı P2P MLS TreeKEM epoch testi dahil)
+- Android: CI `cargo-ndk arm64-v8a` + `uniffi-bindgen` + `:app:testDebugUnitTest` + imzalı APK yeşil
+- GitHub: `serdarkavri/lucide` (`origin/main`), son yeşil CI run: `53259839885` (`bd1b2f6`, release `v0.1.52`, 3/3 job yeşil)
 
 ## Açık Riskler / Gelecek İşler
 - Lokal ortamda Gradle `8.8` < AGP `8.13.2` (Kotlin derleme + `:app:testDebugUnitTest` + `cargo-ndk arm64-v8a` CI Gradle `8.14.3` ile doğrulanır).
-- İleride isteğe bağlı: grup üye çıkarma (kick/remove) UI butonu (`MlsManager::remove_member` motoru hazır) ve çoklu cihaz senkronizasyonu.
+- İleride isteğe bağlı: grup üye çıkarma (kick/remove) UI aksiyonu (`MlsManager::remove_member` motoru hazır) veya çoklu cihaz senkronizasyonu.
 
 ## Sıradaki Tek Görev
-- Faz 13 CI + Release APK'sını doğrula; kritik kriptografi adımı bittiği için **`DeepSeek V4.1 Flash | Effort: Max`** ayarına dön.
+- `Lucide v0.1.52` APK'sını test et; bir sonraki UI/özellik adımında **`DeepSeek V4.1 Flash | Effort: Max`** ayarıyla devam et.
