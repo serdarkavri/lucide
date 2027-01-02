@@ -16,6 +16,7 @@ use std::sync::Arc;
 use zeroize::Zeroizing;
 
 use crate::e2ee::{E2eeManager, GroupE2eeInfo};
+use crate::mls::MlsManager;
 use crate::service_node::UsernameRecordInfo;
 use crate::network::{
     core_runtime, parse_topic_invite, ChatEventListener, LucideTransport, TopicInvite,
@@ -103,10 +104,12 @@ impl LucideNode {
         // Ed25519 signing seed doubles as the iroh secret key: iroh::EndpointId
         // is therefore identical to the Lucide Account ID.
         let e2ee = Arc::new(E2eeManager::new(Some(&config.data_dir), &identity)?);
+        let mls = Arc::new(MlsManager::new(Some(&config.data_dir), &identity)?);
         let signer = iroh::SecretKey::from_bytes(&identity.signing_seed);
         let transport = core_runtime().block_on(LucideTransport::bind(
             signer,
             e2ee,
+            mls,
             Some(std::path::PathBuf::from(&config.data_dir)),
             config.transport_mode,
             &config.custom_relays,

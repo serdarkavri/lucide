@@ -36,6 +36,7 @@ use tokio::task::JoinSet;
 
 use crate::e2ee::{E2eeManager, InnerDmPayload, InnerGroupPayload, PreKeyBundle};
 use crate::ffi::CoreError;
+use crate::mls::MlsManager;
 mod blobs;
 mod codec;
 mod gossip;
@@ -203,6 +204,8 @@ pub(crate) struct LucideTransport {
     display_name: Mutex<Option<String>>,
     /// Faz 4.2: PQ-Hibrit (ML-KEM-768 + X25519) + Double Ratchet E2EE yöneticisi.
     e2ee: Arc<E2eeManager>,
+    /// Faz 13: RFC 9420 OpenMLS grup E2EE yöneticisi.
+    pub(super) mls: Arc<MlsManager>,
     /// Faz 5.2b: Şifreli blob deposu ve indirilen medya kök dizini.
     data_dir: Option<PathBuf>,
     /// Test ortamında (`data_dir == None`) şifreli blob belleği.
@@ -243,6 +246,7 @@ impl LucideTransport {
     pub(crate) async fn bind(
         signer: SecretKey,
         e2ee: Arc<E2eeManager>,
+        mls: Arc<MlsManager>,
         data_dir: Option<PathBuf>,
         mode: TransportMode,
         custom_relays: &[String],
@@ -279,7 +283,7 @@ impl LucideTransport {
             .bind()
             .await
             .map_err(|error| CoreError::Network(format!("endpoint bind failed: {error}")))?;
-        Ok(Self::from_endpoint(endpoint, signer, e2ee, data_dir, mode))
+        Ok(Self::from_endpoint(endpoint, signer, e2ee, mls, data_dir, mode))
     }
 
     /// Önceden bağlanmış bir endpoint üzerinden taşıma katmanını kurar
@@ -292,6 +296,7 @@ impl LucideTransport {
         endpoint: Endpoint,
         signer: SecretKey,
         e2ee: Arc<E2eeManager>,
+        mls: Arc<MlsManager>,
         data_dir: Option<PathBuf>,
         mode: TransportMode,
     ) -> Arc<Self> {
@@ -314,6 +319,7 @@ impl LucideTransport {
             topics: Mutex::new(HashMap::new()),
             display_name: Mutex::new(None),
             e2ee,
+            mls,
             data_dir,
             ephemeral_blobs: Mutex::new(HashMap::new()),
             service_nodes: Mutex::new(Vec::new()),
@@ -1256,12 +1262,85 @@ impl LucideTransport {
                             let _ = send.finish();
                         }
                     }
+                    Ok(InnerDmPayload::MlsKeyPackage {
+                        topic_id,
+                        key_package,
+                    }) => {
+                        let topic_state = self
+                            .topics
+                            .lock()
+                            .expect("topics lock poisoned")
+                            .get(&topic_id)
+                            .cloned();
+                        let added = match topic_state.as_ref() {
+                            Some(st) if !st.is_channel => {
+                                // Eğer yönetici olarak eski bir grupta MLS henüz açılmadıysa oluştur.
+                                if !self.mls.has_group(topic_id)
+                                    && st.owner_id == self.endpoint.id()
+                                {
+                                    let _ = self.mls.create_group(topic_id);
+                                }
+                                self.mls.add_member_from_key_package(
+                                    topic_id,
+                                    envelope.sender_id,
+                                    &key_package,
+                                )
+                            }
+                            _ => Err(CoreError::Network("mls group not active".to_string())),
+                        };
+                        match added {
+                            Ok(output) => {
+                                self.send_delivery_ack(&envelope, send).await;
+                                if let Some(st) = topic_state {
+                                    st.peers.lock().expect("peers lock poisoned").insert(remote);
+                                    let me = self.clone();
+                                    self.spawn(async move {
+                                        for commit in output.commits {
+                                            let _ = me.broadcast_mls_bytes(&st, commit).await;
+                                        }
+                                        let _ = me
+                                            .send_mls_welcome_to_peer(
+                                                topic_id,
+                                                remote,
+                                                output.welcome,
+                                            )
+                                            .await;
+                                    });
+                                }
+                            }
+                            Err(_) => {
+                                let _ = send.finish();
+                            }
+                        }
+                    }
+                    Ok(InnerDmPayload::MlsWelcome { topic_id, welcome }) => {
+                        if self.mls.join_from_welcome(topic_id, &welcome).is_ok() {
+                            self.send_delivery_ack(&envelope, send).await;
+                            let topic_state = self
+                                .topics
+                                .lock()
+                                .expect("topics lock poisoned")
+                                .get(&topic_id)
+                                .cloned();
+                            if let Some(st) = topic_state {
+                                if !st.is_channel {
+                                    st.peers.lock().expect("peers lock poisoned").insert(remote);
+                                    self.drain_pending_mls_messages(&st);
+                                }
+                            }
+                        } else {
+                            let _ = send.finish();
+                        }
+                    }
                     Err(_) => {
                         // Oturum eşleşmiyorsa (örn. cihaz yeniden kurulduysa) göndericiye imzalı
                         // SessionReset dön; gönderici anında yeni PQ-Hibrit el sıkışmayla tekrarlar.
                         self.send_session_reset(&envelope, send).await;
                     }
                 }
+            }
+            Ok(Payload::MlsMessage(_)) => {
+                let _ = send.finish();
             }
             Err(_) => {}
         }

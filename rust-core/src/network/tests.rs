@@ -27,7 +27,9 @@ async fn test_transport() -> (Arc<LucideTransport>, Arc<StdMutex<Vec<ChatEvent>>
         .await
         .expect("endpoint bind");
     let e2ee = Arc::new(E2eeManager::new(None, &material).expect("e2ee manager"));
-    let transport = LucideTransport::from_endpoint(endpoint, signer, e2ee, None, TransportMode::DirectP2p);
+    let mls = Arc::new(MlsManager::new(None, &material).expect("mls manager"));
+    let transport =
+        LucideTransport::from_endpoint(endpoint, signer, e2ee, mls, None, TransportMode::DirectP2p);
     let events = Arc::new(StdMutex::new(Vec::new()));
     transport.set_listener(Box::new(RecordingListener(events.clone())));
     (transport, events)
@@ -74,8 +76,24 @@ async fn test_topic_pair() -> TopicPair {
 
     let e2ee_a = Arc::new(E2eeManager::new(None, &material_a).expect("e2ee a"));
     let e2ee_b = Arc::new(E2eeManager::new(None, &material_b).expect("e2ee b"));
-    let alice = LucideTransport::from_endpoint(endpoint_a, signer_a, e2ee_a, None, TransportMode::DirectP2p);
-    let bob = LucideTransport::from_endpoint(endpoint_b, signer_b, e2ee_b, None, TransportMode::DirectP2p);
+    let mls_a = Arc::new(MlsManager::new(None, &material_a).expect("mls a"));
+    let mls_b = Arc::new(MlsManager::new(None, &material_b).expect("mls b"));
+    let alice = LucideTransport::from_endpoint(
+        endpoint_a,
+        signer_a,
+        e2ee_a,
+        mls_a,
+        None,
+        TransportMode::DirectP2p,
+    );
+    let bob = LucideTransport::from_endpoint(
+        endpoint_b,
+        signer_b,
+        e2ee_b,
+        mls_b,
+        None,
+        TransportMode::DirectP2p,
+    );
     let alice_events = Arc::new(StdMutex::new(Vec::new()));
     let bob_events = Arc::new(StdMutex::new(Vec::new()));
     alice.set_listener(Box::new(RecordingListener(alice_events.clone())));
@@ -608,8 +626,8 @@ fn invite_code_url_decoding_and_rejections() {
     .is_err());
 }
 
-/// Faz 5.2c: Grup E2EE Gönderici Anahtarı yenilemesi (rotation) sonrası yeni
-/// anahtar 1-1 PQ-Hibrit DM üzerinden dağıtılır ve sonraki grup mesajları çözülür.
+/// Faz 13: Grup E2EE RFC 9420 MLS TreeKEM anahtar yenilemesi (`self_update`) sonrası
+/// Commit gossip üzerinden yayınlanır, epoch ilerler ve sonraki grup mesajları çözülür.
 #[tokio::test]
 async fn gossip_group_e2ee_key_rotation_delivers_after_rotate() {
     let (alice, _, bob, bob_events) = test_topic_pair().await;
@@ -639,14 +657,17 @@ async fn gossip_group_e2ee_key_rotation_delivers_after_rotate() {
         }
     })
     .await;
-    assert!(before.is_ok(), "bob must decrypt initial Sender Key message");
+    assert!(before.is_ok(), "bob must decrypt initial MLS group message");
 
     let info_before = alice.group_e2ee_info(&invite.topic_id).expect("info before");
+    assert_eq!(info_before.protocol, "MLS (RFC 9420)");
+    assert!(info_before.peer_keys_count >= 1);
+
     let new_key_id = alice
         .rotate_group_key(&invite.topic_id)
         .await
         .expect("rotate group key");
-    assert_ne!(info_before.key_id, new_key_id);
+    assert_eq!(new_key_id, info_before.key_id + 1);
 
     let after = timeout(Duration::from_secs(15), async {
         loop {
@@ -660,9 +681,11 @@ async fn gossip_group_e2ee_key_rotation_delivers_after_rotate() {
         }
     })
     .await;
-    assert!(after.is_ok(), "bob must decrypt message after Sender Key rotation");
+    assert!(after.is_ok(), "bob must decrypt message after MLS TreeKEM rotation");
 
     let bob_info = bob.group_e2ee_info(&invite.topic_id).expect("bob info");
+    assert_eq!(bob_info.protocol, "MLS (RFC 9420)");
+    assert_eq!(bob_info.key_id, new_key_id);
     assert!(bob_info.peer_keys_count >= 1);
 
     alice.shutdown().await;
@@ -749,6 +772,7 @@ async fn service_node_unique_username_and_offline_mailbox_roundtrip() {
         ep_a,
         signer_a,
         Arc::new(E2eeManager::new(None, &mat_a).expect("e2ee a")),
+        Arc::new(MlsManager::new(None, &mat_a).expect("mls a")),
         None,
         TransportMode::DirectP2p,
     );
@@ -756,6 +780,7 @@ async fn service_node_unique_username_and_offline_mailbox_roundtrip() {
         ep_b,
         signer_b,
         Arc::new(E2eeManager::new(None, &mat_b).expect("e2ee b")),
+        Arc::new(MlsManager::new(None, &mat_b).expect("mls b")),
         None,
         TransportMode::DirectP2p,
     );
@@ -873,6 +898,7 @@ async fn dm_reaction_edit_and_delete_roundtrip() {
         ep_a,
         signer_a,
         Arc::new(E2eeManager::new(None, &mat_a).expect("e2ee a")),
+        Arc::new(MlsManager::new(None, &mat_a).expect("mls a")),
         None,
         TransportMode::DirectP2p,
     );
@@ -880,6 +906,7 @@ async fn dm_reaction_edit_and_delete_roundtrip() {
         ep_b,
         signer_b,
         Arc::new(E2eeManager::new(None, &mat_b).expect("e2ee b")),
+        Arc::new(MlsManager::new(None, &mat_b).expect("mls b")),
         None,
         TransportMode::DirectP2p,
     );
@@ -994,6 +1021,7 @@ async fn dm_typing_and_presence_roundtrip() {
         ep_a,
         signer_a,
         Arc::new(E2eeManager::new(None, &mat_a).expect("e2ee a")),
+        Arc::new(MlsManager::new(None, &mat_a).expect("mls a")),
         None,
         TransportMode::DirectP2p,
     );
@@ -1001,6 +1029,7 @@ async fn dm_typing_and_presence_roundtrip() {
         ep_b,
         signer_b,
         Arc::new(E2eeManager::new(None, &mat_b).expect("e2ee b")),
+        Arc::new(MlsManager::new(None, &mat_b).expect("mls b")),
         None,
         TransportMode::DirectP2p,
     );
