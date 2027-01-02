@@ -33,6 +33,10 @@ ml-kem = { version = "0.3", features = ["getrandom", "zeroize"] }
 iroh = "1.7"
 # Faz 5.1: iroh-gossip 0.103 (iroh >= 1.4 ile uyumlu, C/OpenSSL yok) — gruplar + imzalı kanallar.
 iroh-gossip = { version = "0.103.0", default-features = false, features = ["net"] }
+# Faz 13: RFC 9420 MLS grup E2EE (saf Rust OpenMLS + RustCrypto, C/OpenSSL yok).
+openmls = "0.10.0"
+openmls_rust_crypto = "0.7.0"
+openmls_basic_credential = "0.7.0"
 bytes = "1"
 futures-lite = "2"
 tokio = { version = "1", features = ["rt-multi-thread", "sync", "time", "io-util", "macros"] }
