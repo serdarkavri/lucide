@@ -134,6 +134,16 @@ pub(crate) enum InnerDmPayload {
     Typing {
         active: bool,
     },
+    /// Faz 13: RFC 9420 MLS grup katılımı için tek kullanımlık `KeyPackage` (1-1 PQ-Hibrit DM içinde).
+    MlsKeyPackage {
+        topic_id: [u8; 32],
+        key_package: Vec<u8>,
+    },
+    /// Faz 13: RFC 9420 MLS grup yöneticisinden gelen `Welcome` + ratchet tree (1-1 PQ-Hibrit DM içinde).
+    MlsWelcome {
+        topic_id: [u8; 32],
+        welcome: Vec<u8>,
+    },
 }
 
 /// Faz 5.2c: `/lucide/gossip/1` üzerinde taşınan Sender Keys şifreli grup mesajı.
@@ -147,7 +157,7 @@ pub(crate) struct GroupEncryptedMessage {
     pub(crate) ciphertext: Vec<u8>,
 }
 
-/// Faz 5.2c: Sender Keys şifrelemesinin içinde korunan grup mesaj yükü.
+/// Faz 5.2c: Sender Keys / MLS şifrelemesinin içinde korunan grup mesaj yükü.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub(crate) enum InnerGroupPayload {
     Text {
@@ -198,10 +208,12 @@ pub(crate) enum GroupDecryptError {
 /// Grup E2EE durum özeti (UI + UniFFI).
 #[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
 pub struct GroupE2eeInfo {
-    /// Bu cihazın gruptaki aktif Sender Key dönemi (`0` = henüz oluşturulmadı).
+    /// Aktif dönem: MLS Epoch numarası (veya geriye dönük Sender Key kimliği).
     pub key_id: u32,
-    /// Grupta anahtarı alınmış doğrulanan eş sayısı.
+    /// Grupta doğrulanan diğer üye sayısı.
     pub peer_keys_count: u32,
+    /// Aktif grup E2EE protokolü (`"MLS (RFC 9420)"` veya `"Sender Keys"`).
+    pub protocol: String,
 }
 
 /// Tek bir `(topic_id, sender_id)` için simetrik zincir durumu.
@@ -950,6 +962,7 @@ impl E2eeManager {
     }
 
     /// Faz 5.2c: Grup mesajını yerel Sender Key simetrik zinciriyle şifreler ve zinciri ilerletir.
+    #[cfg_attr(not(test), allow(dead_code))]
     pub(crate) fn encrypt_group(
         &self,
         topic_id: [u8; 32],
@@ -1102,6 +1115,7 @@ impl E2eeManager {
         GroupE2eeInfo {
             key_id,
             peer_keys_count,
+            protocol: "Sender Keys".to_string(),
         }
     }
 }

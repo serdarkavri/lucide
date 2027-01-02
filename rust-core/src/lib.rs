@@ -6,6 +6,7 @@
 pub mod e2ee;
 pub mod ffi;
 pub mod identity;
+pub mod mls;
 pub mod network;
 pub mod service_node;
 
