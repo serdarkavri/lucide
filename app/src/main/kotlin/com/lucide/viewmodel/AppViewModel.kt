@@ -73,12 +73,13 @@ sealed interface SafetyNumberState {
     data class Error(val peerId: String, val message: String, val e2eeStatus: String) : SafetyNumberState
 }
 
-/** Faz 5.2c: Grup E2EE (Sender Keys) durum ve anahtar yenileme arayuzu. */
+/** Faz 5.2c / Faz 13: Grup E2EE (RFC 9420 MLS / Sender Keys) durum ve anahtar yenileme arayuzu. */
 sealed interface GroupE2eeState {
     data object Idle : GroupE2eeState
     data class Loading(val topicId: String) : GroupE2eeState
     data class Ready(
         val topicId: String,
+        val protocol: String = "MLS (RFC 9420)",
         val keyId: Long,
         val peerKeysCount: Int,
         val rotating: Boolean = false,
@@ -1700,6 +1701,7 @@ class AppViewModel(private val application: Application) : ViewModel() {
                     it.copy(
                         groupE2ee = GroupE2eeState.Ready(
                             topicId = normalized,
+                            protocol = info.protocol,
                             keyId = info.keyId.toLong(),
                             peerKeysCount = info.peerKeysCount.toInt(),
                         ),
@@ -1718,7 +1720,7 @@ class AppViewModel(private val application: Application) : ViewModel() {
         }
     }
 
-    /** Faz 5.2c: Grup Sender Key'ini yeniler ve aktif üyelere 1-1 PQ-E2EE ile dağıtır. */
+    /** Faz 5.2c / Faz 13: Grup MLS TreeKEM epoch'unu (veya eski Sender Key'i) yeniler ve yayınlar. */
     fun rotateGroupKey(topicId: String) {
         val normalized = topicId.trim().lowercase()
         if (normalized.length != 64) return
@@ -1739,14 +1741,21 @@ class AppViewModel(private val application: Application) : ViewModel() {
                 }
             }
             outcome.onSuccess { (newKeyId, info) ->
+                val isMls = info.protocol.startsWith("MLS", ignoreCase = true)
+                val noticeText = if (isMls) {
+                    "MLS TreeKEM anahtarı yenilendi (Epoch #${newKeyId} · PCS) ve grup üyelerine yayınlandı."
+                } else {
+                    "Gönderici anahtarı yenilendi ve çevrimiçi üyelere PQ-E2EE ile dağıtıldı."
+                }
                 _uiState.update {
                     it.copy(
                         groupE2ee = GroupE2eeState.Ready(
                             topicId = normalized,
+                            protocol = info.protocol,
                             keyId = newKeyId.toLong(),
                             peerKeysCount = info.peerKeysCount.toInt(),
                             rotating = false,
-                            notice = "Gönderici anahtarı yenilendi ve çevrimiçi üyelere PQ-E2EE ile dağıtıldı.",
+                            notice = noticeText,
                         ),
                     )
                 }

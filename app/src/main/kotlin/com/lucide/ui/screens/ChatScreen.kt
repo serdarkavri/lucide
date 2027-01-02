@@ -1807,6 +1807,11 @@ private fun GroupE2eeDialog(
     onDismiss: () -> Unit,
 ) {
     val tokens = LocalLucideTokens.current
+    val protocolLabel = when (state) {
+        is GroupE2eeState.Ready -> state.protocol
+        else -> "MLS (RFC 9420)"
+    }
+    val isMls = protocolLabel.startsWith("MLS", ignoreCase = true)
     AlertDialog(
         onDismissRequest = onDismiss,
         containerColor = tokens.surface,
@@ -1820,7 +1825,7 @@ private fun GroupE2eeDialog(
                 )
                 Spacer(Modifier.width(8.dp))
                 Text(
-                    text = "Grup E2EE · Sender Keys",
+                    text = "Grup E2EE · $protocolLabel",
                     color = tokens.textPrimary,
                     fontSize = 16.sp,
                     fontWeight = FontWeight.SemiBold,
@@ -1830,7 +1835,11 @@ private fun GroupE2eeDialog(
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 Text(
-                    text = "$groupTitle grubundaki mesajlar Sender Keys simetrik zinciri (ChaCha20-Poly1305) ile uçtan uca şifrelenir; anahtarlar üyelere 1-1 PQ-Hibrit DM üzerinden dağıtılır.",
+                    text = if (isMls) {
+                        "$groupTitle grubundaki mesajlar RFC 9420 MLS TreeKEM (X25519 + ChaCha20-Poly1305 + Ed25519) ile ileri gizlilik ve ihlal sonrası güvenlik (PCS) sağlayarak şifrelenir; KeyPackage ve Welcome paketleri 1-1 PQ-Hibrit DM üzerinden taşınır."
+                    } else {
+                        "$groupTitle grubundaki mesajlar Sender Keys simetrik zinciri (ChaCha20-Poly1305) ile uçtan uca şifrelenir; anahtarlar üyelere 1-1 PQ-Hibrit DM üzerinden dağıtılır."
+                    },
                     color = tokens.textSecondary,
                     fontSize = 12.sp,
                     lineHeight = 17.sp,
@@ -1852,10 +1861,12 @@ private fun GroupE2eeDialog(
                         )
                     }
                     is GroupE2eeState.Ready -> {
-                        val keyHex = if (state.keyId == 0L) {
-                            "İlk mesajda oluşur"
+                        val keyDisplay = if (isMls) {
+                            "MLS Epoch #${state.keyId}"
+                        } else if (state.keyId == 0L) {
+                            "Gönderici Anahtarı: İlk mesajda oluşur"
                         } else {
-                            "#${state.keyId.toString(16).uppercase().padStart(8, '0')}"
+                            "Gönderici Anahtarı: #${state.keyId.toString(16).uppercase().padStart(8, '0')}"
                         }
                         Surface(
                             color = tokens.background,
@@ -1869,14 +1880,18 @@ private fun GroupE2eeDialog(
                                 verticalArrangement = Arrangement.spacedBy(6.dp),
                             ) {
                                 Text(
-                                    text = "Gönderici Anahtarı: $keyHex",
+                                    text = keyDisplay,
                                     color = tokens.accent,
                                     fontSize = 13.sp,
                                     fontFamily = FontFamily.Monospace,
                                     fontWeight = FontWeight.SemiBold,
                                 )
                                 Text(
-                                    text = "Doğrulanmış üye anahtarı: ${state.peerKeysCount}",
+                                    text = if (isMls) {
+                                        "Doğrulanmış diğer MLS üyesi: ${state.peerKeysCount}"
+                                    } else {
+                                        "Doğrulanmış üye anahtarı: ${state.peerKeysCount}"
+                                    },
                                     color = tokens.textPrimary,
                                     fontSize = 12.sp,
                                 )
@@ -1900,7 +1915,13 @@ private fun GroupE2eeDialog(
                     enabled = !state.rotating,
                 ) {
                     Text(
-                        text = if (state.rotating) "Yenileniyor..." else "Anahtarı Yenile",
+                        text = if (state.rotating) {
+                            "Yenileniyor..."
+                        } else if (isMls) {
+                            "TreeKEM Epoch Yenile"
+                        } else {
+                            "Anahtarı Yenile"
+                        },
                         color = tokens.accent,
                         fontWeight = FontWeight.SemiBold,
                     )
